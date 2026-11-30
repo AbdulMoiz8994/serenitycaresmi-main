@@ -1,0 +1,263 @@
+{
+  "info": {
+    "name": "02 Sigma Import API",
+    "description": "DHS Sigma remittance — staff paths under `/api/billing/sigma`.\n\n1. Import environment **Valora Local Runtime** (from bootstrap)\n2. Run folder top-to-bottom\n3. Uses disposable invoice `{{invoiceNumber}}` only\n\nDocs: docs/SIGMA_IMPORT_API.md",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "0. Login",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('Login 200', () => pm.response.to.have.status(200));",
+              "pm.test('token', () => pm.expect(j.token).to.be.a('string'));",
+              "if (j.token) pm.environment.set('token', j.token);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "url": "{{baseUrl}}/login"
+      }
+    },
+    {
+      "name": "1. Import JSON lines (payments)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('ok + posted', () => {",
+              "  pm.expect(j.ok).to.eql(true);",
+              "  pm.expect(j.posted).to.eql(1);",
+              "  pm.expect(j.review).to.eql(0);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+        },
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"lines\": [\n    {\n      \"client_name\": \"{{clientName}}\",\n      \"invoice_number\": \"{{invoiceNumber}}\",\n      \"line_amount\": {{lineAmount}},\n      \"document_id\": \"{{documentId}}\",\n      \"check_eft_date\": \"9/28/2026\",\n      \"svc_start\": \"8/1/2026\",\n      \"svc_end\": \"8/31/2026\"\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/billing/sigma/import/lines"
+      }
+    },
+    {
+      "name": "2. Reject PDF as payment file (expect 422)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 422', () => pm.response.to.have.status(422));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+        },
+        "method": "POST",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "file",
+              "type": "file",
+              "src": "{{sigmaPdfPath}}"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/billing/sigma/import"
+      }
+    },
+    {
+      "name": "3. Import CSV + PDF statement",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "// Claim may already be paid from step 1; CSV still posts idempotently or rematch.",
+              ""
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('ok', () => pm.expect(j.ok).to.eql(true));",
+              "pm.test('parsed >= 1', () => pm.expect(j.parsed).to.be.at.least(1));",
+              "if (j.statement && j.statement.id) {",
+              "  pm.environment.set('statementId', String(j.statement.id));",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+        },
+        "method": "POST",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "file", "type": "file", "src": "{{sigmaCsvPath}}" },
+            { "key": "statement", "type": "file", "src": "{{sigmaPdfPath}}" },
+            { "key": "document_id", "value": "{{documentId}}", "type": "text" },
+            { "key": "check_eft_date", "value": "2026-09-28", "type": "text" },
+            { "key": "check_eft_amount", "value": "{{lineAmount}}", "type": "text" }
+          ]
+        },
+        "url": "{{baseUrl}}/billing/sigma/import"
+      }
+    },
+    {
+      "name": "4. Upload PDF statement only",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+              "pm.test('ok', () => pm.expect(j.ok).to.eql(true));",
+              "if (j.statement && j.statement.id) {",
+              "  pm.environment.set('statementId', String(j.statement.id));",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+        },
+        "method": "POST",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "file", "type": "file", "src": "{{sigmaPdfPath}}" },
+            { "key": "document_id", "value": "{{documentId}}-STMT", "type": "text" },
+            { "key": "check_eft_no", "value": "PM-{{cleanupTag}}", "type": "text" },
+            { "key": "check_eft_date", "value": "2026-09-28", "type": "text" },
+            { "key": "check_eft_amount", "value": "{{lineAmount}}", "type": "text" }
+          ]
+        },
+        "url": "{{baseUrl}}/billing/sigma/statement"
+      }
+    },
+    {
+      "name": "5. List statements",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('ok', () => pm.expect(j.ok).to.eql(true));",
+              "pm.test('has data array', () => pm.expect(j.data).to.be.an('array'));",
+              "if ((!pm.environment.get('statementId')) && j.data && j.data[0]) {",
+              "  pm.environment.set('statementId', String(j.data[0].id));",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{baseUrl}}/billing/sigma/statements?per_page=25"
+      }
+    },
+    {
+      "name": "6. Download statement PDF",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('body not empty', () => pm.expect(pm.response.responseSize).to.be.above(100));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/pdf" }],
+        "url": "{{baseUrl}}/billing/sigma/statements/{{statementId}}/download"
+      }
+    },
+    {
+      "name": "7. Unauthenticated import (expect 401)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": ["pm.test('HTTP 401', () => pm.response.to.have.status(401));"]
+          }
+        }
+      ],
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"lines\": [{ \"invoice_number\": \"X\", \"line_amount\": 1 }]\n}"
+        },
+        "url": "{{baseUrl}}/billing/sigma/import/lines"
+      }
+    }
+  ]
+}

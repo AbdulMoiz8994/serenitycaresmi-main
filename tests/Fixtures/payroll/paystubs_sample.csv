@@ -1,0 +1,7 @@
+paycheck_id,payroll_employee_id,ee_number,employee_name,active_caregiver,pay_date,pay_period_start,pay_period_end,hours,rate,gross,net,payment_method,direct_deposit_amount,check_number,batch_number,batch_type,batch_id,earnings_detail,flags,notes,pdf_path
+pc-reem-001,9001001,59,"ABDELRAHIM, REEM",Y,9/12/2025,8/1/2025,8/31/2025,57.54,16,920.64,772.35,Check,0,60046,,,,Regular 57.54h x 16.0,NO_BATCH_MATCH,,
+pc-reem-002,9001001,59,"ABDELRAHIM, REEM",Y,9/19/2025,5/1/2025,5/31/2025,33.01,16,528.16,465.3,Direct Deposit,465.3,,,,,Regular 33.01h x 16.0,NO_BATCH_MATCH,,
+pc-reem-multi,9001001,59,"ABDELRAHIM, REEM",Y,7/9/2025,4/1/2025,6/30/2025,0,,0,0,None (zero net),0,,,,,,"NO_BATCH_MATCH,PDF_PARSE,OVERLAPPING_PERIOD",multi-month sample,
+pc-reem-neg,9001001,59,"ABDELRAHIM, REEM",Y,9/25/2026,8/1/2026,8/31/2026,-38.86,17.5,-680.05,-593.61,Unknown,0,,,,,Regular -38.86h x 17.5,"NO_BATCH_MATCH,PAYMENT_METHOD_UNKNOWN",reversal sample,
+pc-unknown-aw,9999999,999,"NOBODY, MATCHES",Y,9/12/2025,8/1/2025,8/31/2025,10,16,160,140,Direct Deposit,140,,,,,Regular 10h x 16.0,NO_BATCH_MATCH,,
+pc-name-only,,,"CAREGIVER, UNIQUE",Y,10/10/2025,9/1/2025,9/30/2025,20,15,300,250,Direct Deposit,250,,,,,Regular 20h x 15.0,NO_BATCH_MATCH,,

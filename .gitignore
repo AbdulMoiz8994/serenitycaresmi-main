@@ -1,0 +1,59 @@
+*.log
+.DS_Store
+# Environment files (never commit secrets)
+.env*
+!.env.example
+!.env.*.example
+.phpactor.json
+.phpunit.result.cache
+/.fleet
+/.idea
+/.nova
+/.phpunit.cache
+/.vscode
+/.zed
+/auth.json
+/serenitycaresmi.zip
+/node_modules
+/public/build
+/public/hot
+/public/storage
+/storage/*.key
+/storage/pail
+/vendor
+Homestead.json
+Homestead.yaml
+Thumbs.db
+
+# Local agent config & local sqlite database (per-developer, not shared)
+/.claude
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+database/*.sqlite
+/serve-local.bat
+actions-runner/
+
+# Private client documents & credentials
+/docs/sow-trd/
+actions-runner/
+
+# Playwright / E2E test artifacts
+/playwright-report/
+/playwright-results/
+/playwright/.auth/
+/test-reports/
+
+# Workstation credentials/history never belong in source or deployment packages.
+/.ssh/
+/.config/
+/.local/
+/.cache/
+/.npm/
+/.vim/
+/.bash_history
+/.mysql_history
+/.lesshst
+/.viminfo
+**/__pycache__/
+.venv-img/

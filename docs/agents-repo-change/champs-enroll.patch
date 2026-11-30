@@ -1,0 +1,1067 @@
+diff --git a/agents/champs_enroll.py b/agents/champs_enroll.py
+new file mode 100644
+index 0000000..73d7a5a
+--- /dev/null
++++ b/agents/champs_enroll.py
+@@ -0,0 +1,520 @@
++"""
++SSHC CHAMPS ENROLLMENT AGENT (DH-07 driver) — FILLS a caregiver's CHAMPS "New Home Help Individual Provider"
++enrollment application, and STOPS before the legal submit. A person reviews it and clicks Step 13.
++
++Why it exists: SSHC staff complete each caregiver's CHAMPS enrollment on the caregiver's behalf (the caregiver signed
++the MSA-204 authorization). The typing is the same for everyone — this agent does the typing. (Flow: the State's
++"Home Help Individual Provider — New Enrollment" instructions + Ali's training videos; see agents/champs_kb.py.)
++
++Per ready caregiver (software table `champs_enrollments`: signed MSA-204 + the chart holds their MiLogin login + every field
++present) that we also hold the full SSN for (secret `CHAMPS_ACCOUNTS`). Each caregiver has their OWN MiLogin/CHAMPS account;
++the login lives in the caregiver's chart and is fetched ONE caregiver at a time, right before use, from the audited software
++endpoint `GET {SOFTWARE_API_URL}/champs-login/{caregiver_id}` (token ability `agent-api:credentials`):
++  0. Pre-flight (no portal contact): every value present and well-formed; secrets present; config present.
++  1. MiLogin -> CHAMPS -> Launch service. Landing must show "New Enrollment" and no Provider ID / in-progress application.
++  2. New Enrollment -> Atypical (non-medical) provider -> Submit.
++  3. Step 1: first/last name, SSN, DOB, email, address, zip -> Validate Address -> Applicant Type must read
++     "Atypical Individual/Sole Proprietor" -> Finish -> read the APPLICATION ID and send it to the software AT ONCE
++     (that is what stops anyone — or this agent — starting a second application for the same person).
++  4. Step 2: Add Locations (Primary Practice Location from the home address, Correspondence + Pay To copied from it).
++  5. Step 3: Add Specialties (Atypical Individual / Home Help Individual).
++  6. Step 12: Enrollment checklist — every question answered from the rules in `CHAMPS_ENROLL_CONFIG`.
++  7. STOP. The agent tells the software "ready to submit"; a person reviews the application and does Step 13.
++
++What it must NEVER do (allow-list + forbidden list in _eclick; anything else is refused and the run stops):
++Step 13 / Submit Application / the agreement "Next", delete / remove / undo / withdraw, change passwords, log out.
++There is no submit mode: submitting is a legal attestation by the caregiver, and stays a human click.
++
++Stop-on-surprise: any page that is not the expected one, any portal error, an unreadable Application ID, an unknown
++checklist question -> the agent STOPS THAT APPLICATION, never retries it (a retry could create a duplicate), tells the
++software (a note a person acts on, with the Application ID if one exists) and ends the whole run. Problems that are about
++one caregiver's account (login rejected, MFA, already has a Provider ID, an application already in progress) only skip
++that caregiver. One run at a time (lock file). At most 5 applications per run.
++
++SSNs and passwords are only ever typed into the portal: never logged, never written to the software, never sent to
++Slack (counts only); text copied from the portal into a note has SSN-looking numbers masked.
++
++Secrets (AWS Secrets Manager `sshc/runtime`):
++  CHAMPS_ACCOUNTS       {"Jane Aide": {"ssn": "123456789", "email": "optional MiLogin email"}}
++                        The app stores only the last 4 SSN digits, so the full SSN is the one thing that still comes from the
++                        secret. Add "user" + "password" only for a caregiver whose chart has no login (fallback).
++  CHAMPS_ENROLL_CONFIG  {"office_hours": "closed" | {"open": "8:00 AM", "close": "5:00 PM"},
++                         "checklist": [{"match": "regex on the question", "answer": "Yes|No", "comment": "optional, {county} {client_name}"}]}
++                        Nothing is guessed: with no office hours or no checklist rules the agent refuses to start.
++
++Run:   python orchestrator.py champs-enroll [--only "Jane Aide"]
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import json
++import logging
++import os
++import re
++import time
++from contextlib import contextmanager
++
++from agents import champs_portal as portal
++
++log = logging.getLogger("sshc")
++
++AGENT_CODE = "DH-07"
++MAX_PER_RUN = 5
++PAUSE_SECONDS = float(os.environ.get("CHAMPS_PAUSE_SECONDS", "4"))
++LOCK_PATH = os.environ.get("SSHC_CHAMPS_ENROLL_LOCK", "/opt/sshc/state/champs-enroll.lock")
++LOCK_STALE_SECONDS = 3 * 3600
++SNAP_DIR = os.environ.get("SSHC_CHAMPS_DISCOVER_DIR", "/opt/sshc/state/champs-discover")
++
++# The ONLY labels this agent may click while filling the application (exact visible text, case-insensitive).
++ALLOWED_CLICKS = {
++    "new enrollment", "validate address", "finish", "ok", "add", "add address", "save", "close",
++    "primary practice location", "step 2: add locations", "step 3: add specialties", "step 12: complete enrollment checklist",
++}
++TYPE_SUBMIT = "submit"          # only the enrollment-type page's own Submit button (see start_enrollment)
++# Belt and braces: never, whatever the page is. Step 13 and its "Next" (the agreement) are a person's click.
++FORBIDDEN = re.compile(r"step 13|submit (application|enrollment)|agree|next|undo|delete|remove|withdraw|cancel|password|log ?out|terminat", re.I)
++
++APPLICANT_TYPE = re.compile(r"Atypical\s+Individual\s*/\s*Sole\s+Proprietor", re.I)
++SSN_DUPLICATE = re.compile(r"(ssn|social security)[^.]{0,80}(already|registered|in use|exists)|already (registered|enrolled|exists)|duplicate", re.I)
++MORE_INFO = re.compile(r"additional information|outstanding information", re.I)
++EXISTING_APPLICATION = re.compile(r"in[- ]progress|continue (your )?application|resume|saved application|pending application", re.I)
++ERROR_BOX = "[role=alert], .error, .alert-danger, .validation-summary-errors, .field-validation-error"
++
++
++class Stop(RuntimeError):
++    """Something the agent did not expect. `halt` = the page/flow is not what we know, so end the whole run."""
++
++    def __init__(self, code: str, message: str, halt: bool = True):
++        super().__init__(message)
++        self.code, self.message, self.halt = code, message, halt
++
++
++def clean(text: str, limit: int = 240) -> str:
++    """Single-spaced, SSN-looking numbers masked, shortened — safe to put in a note."""
++    t = re.sub(r"\s+", " ", text or "").strip()
++    t = re.sub(r"\b\d{3}-?\d{2}-?\d{4}\b", "***-**-****", t)
++    return t[:limit]
++
++
++# ---- guarded browser helpers --------------------------------------------------------------------
++
++def _eclick(locator, label: str, extra: tuple[str, ...] = ()) -> None:
++    norm = re.sub(r"\s+", " ", label).strip().lower()
++    if FORBIDDEN.search(label) or norm not in (ALLOWED_CLICKS | set(extra)):
++        raise portal.ForbiddenAction(f"refusing to click '{label}'")
++    locator.click()
++
++
++def _go(page, text: str, extra: tuple[str, ...] = ()) -> None:
++    _eclick(portal._by_text(page, text), text, extra)
++    page.wait_for_load_state("networkidle")
++
++
++def _text(page) -> str:
++    return portal._page_text(page)
++
++
++def _expect(page, pattern: str, code: str, where: str) -> None:
++    if not re.search(pattern, _text(page), re.I):
++        raise Stop(code, f"Unexpected page {where}: {clean(_text(page), 160)}")
++
++
++def _no_errors(page, where: str) -> None:
++    """Stop on a portal error (SSN already registered, more information needed, or any validation message)."""
++    body = _text(page)
++    shown = " ".join(t for t in page.locator(ERROR_BOX).all_inner_texts() if t.strip())
++    if SSN_DUPLICATE.search(body):
++        raise Stop("ssn_already_registered", f"CHAMPS says this person is already registered ({where}). Call CHAMPS (1-800-979-4662) with the caregiver.")
++    if MORE_INFO.search(body):
++        raise Stop("additional_information_required", f"CHAMPS needs additional information ({where}): {clean(body, 160)}")
++    if shown.strip():
++        raise Stop("form_rejected", f"CHAMPS rejected the form ({where}): {clean(shown, 200)}")
++
++
++def _fill(page, label: str, value: str) -> None:
++    field = page.get_by_label(re.compile(label, re.I))
++    if not field.count():
++        raise Stop("field_not_found", f"Field '{label}' not found on {page.url}")
++    field.first.fill(value)
++
++
++def _select(page, label: str, option: str) -> None:
++    field = page.get_by_label(re.compile(label, re.I))
++    if not field.count():
++        raise Stop("field_not_found", f"Dropdown '{label}' not found on {page.url}")
++    try:
++        field.first.select_option(label=option, timeout=5000)
++    except Exception as e:  # noqa: BLE001
++        raise Stop("option_not_found", f"'{option}' is not available in '{label}'") from e
++
++
++# ---- pure helpers (unit-tested without a browser) -----------------------------------------------
++
++def valid_ssn(ssn: str) -> bool:
++    d = re.sub(r"\D", "", str(ssn or ""))
++    if len(d) != 9 or len(set(d)) == 1:
++        return False
++    return not (d[:3] in ("000", "666") or d[0] == "9" or d[3:5] == "00" or d[5:] == "0000")
++
++
++def valid_dob(dob: str) -> bool:
++    try:
++        born = dt.datetime.strptime(dob or "", "%m/%d/%Y").date()
++    except ValueError:
++        return False
++    return 14 <= (dt.date.today() - born).days / 365.25 <= 100
++
++
++def parse_config(raw) -> dict:
++    """CHAMPS_ENROLL_CONFIG -> {'office_hours': ..., 'checklist': [{'match': re, 'answer', 'comment'}]}; {} when unusable."""
++    if not raw:
++        return {}
++    try:
++        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
++        rules = [{"match": re.compile(r["match"], re.I), "answer": r["answer"].strip().title(), "comment": r.get("comment", "")}
++                 for r in data.get("checklist", [])]
++    except (ValueError, TypeError, KeyError, AttributeError, re.error):
++        log.warning("[champs-enroll] CHAMPS_ENROLL_CONFIG is not valid; ignoring it.")
++        return {}
++    if any(r["answer"] not in ("Yes", "No") for r in rules):
++        log.warning("[champs-enroll] checklist answers must be Yes or No; ignoring CHAMPS_ENROLL_CONFIG.")
++        return {}
++    hours = data.get("office_hours")
++    ok_hours = (isinstance(hours, str) and hours.strip().lower() == "closed") or (isinstance(hours, dict) and hours.get("open") and hours.get("close"))
++    return {"office_hours": hours, "checklist": rules} if ok_hours and rules else {}
++
++
++def preflight(row: dict, acct: dict, login_available: bool | None = None) -> list[str]:
++    """What is wrong BEFORE we touch the portal. Empty list = good to go. `login_available`: the chart (or the secret) holds a
++    login; when None it is read from acct itself."""
++    problems = []
++    if str(row.get("ready", "")).lower() != "yes":
++        problems.append("not_ready:" + str(row.get("missing", "")))
++    for k in ("first_name", "last_name", "address", "email", "zip", "phone", "dob"):
++        if not str(row.get(k, "")).strip():
++            problems.append(f"missing_{k}")
++    if row.get("zip") and not re.fullmatch(r"\d{5}", str(row["zip"])):
++        problems.append("bad_zip")
++    if row.get("phone") and not re.fullmatch(r"\d{10}", str(row["phone"])):
++        problems.append("bad_phone")
++    if row.get("dob") and not valid_dob(str(row["dob"])):
++        problems.append("bad_dob")
++    if login_available is None:
++        login_available = bool(acct.get("user") and acct.get("password"))
++    if not login_available:
++        problems.append("no_login")
++    if not valid_ssn(acct.get("ssn", "")):
++        problems.append("no_valid_ssn")
++    if acct.get("email") and str(acct["email"]).strip().lower() != str(row.get("email", "")).strip().lower():
++        problems.append("email_differs_from_milogin")   # CHAMPS wants the MiLogin email
++    return problems
++
++
++def checklist_answer(question: str, rules: list[dict], row: dict) -> tuple[str, str] | None:
++    """(answer, comment) for a checklist question, or None when no rule matches (-> the agent stops)."""
++    for rule in rules:
++        if rule["match"].search(question):
++            comment = rule["comment"]
++            try:
++                comment = comment.format(county=row.get("county", ""), client_name=row.get("client_name", "")) if comment else ""
++            except (KeyError, IndexError):
++                return None
++            if "{" in rule["comment"] and not all(row.get(k) for k in re.findall(r"\{(\w+)\}", rule["comment"])):
++                return None     # the comment needs a value we do not have
++            return rule["answer"], comment
++    return None
++
++
++def application_id_from(text: str) -> str | None:
++    m = re.search(r"Application\s*(?:ID|Number|No\.?|#)\s*(?:is|:)?\s*#?\s*([A-Za-z0-9-]{4,20})", text or "", re.I)
++    return m.group(1) if m and re.search(r"\d", m.group(1)) else None
++
++
++# ---- portal steps -------------------------------------------------------------------------------
++
++def open_landing(page, acct: dict) -> None:
++    """Login -> CHAMPS landing, and make sure this account really is a clean slate."""
++    state = portal.login(page, acct["user"], acct["password"])
++    if state == "mfa":
++        raise Stop("mfa_required", "MiLogin asked for a passcode — a person has to log in for this caregiver.", halt=False)
++    if state == "bad_login":
++        raise Stop("login_failed", "MiLogin rejected the saved user ID / password — update the caregiver's login.", halt=False)
++    portal.open_champs(page)
++    if portal.read_provider_id(page):
++        raise Stop("already_has_provider_id", "This caregiver already has a CHAMPS Provider ID — nothing to enroll.", halt=False)
++    body = _text(page)
++    if EXISTING_APPLICATION.search(body):
++        raise Stop("existing_application", "CHAMPS already shows an application in progress for this caregiver — a person should continue it.", halt=False)
++    if not re.search(r"New Enrollment", body, re.I):
++        raise Stop("unexpected_landing", f"CHAMPS landing is not the expected one: {clean(body, 160)}", halt=False)
++
++
++def start_enrollment(page) -> None:
++    _go(page, "New Enrollment")
++    _expect(page, r"atypical", "unexpected_page", "choosing the provider type")
++    box = page.get_by_label(re.compile(r"atypical", re.I))
++    if not box.count():
++        raise Stop("field_not_found", "'Atypical (non-medical) provider' choice not found")
++    box.first.check()
++    _go(page, "Submit", extra=(TYPE_SUBMIT,))
++
++
++def fill_basic_information(page, row: dict, acct: dict, ssn: str) -> str:
++    """Step 1. Returns the Application ID (also the point of no return: from here on an application exists)."""
++    _expect(page, r"first name", "unexpected_page", "on Step 1 (Basic Information)")
++    for label, value in (
++        (r"^\s*first name", row["first_name"]), (r"^\s*last name", row["last_name"]),
++        (r"social security", ssn), (r"date of birth", row["dob"]),
++        (r"^\s*e-?mail", acct.get("email") or row["email"]), (r"^\s*address\b", row["address"]), (r"^\s*zip", row["zip"]),
++    ):
++        _fill(page, label, value)
++    _go(page, "Validate Address")
++    _no_errors(page, "validating the address")
++    if not APPLICANT_TYPE.search(_text(page)):
++        raise Stop("unexpected_applicant_type", "Applicant Type is not 'Atypical Individual/Sole Proprietor' after Validate Address.")
++    _go(page, "Finish")
++    _no_errors(page, "finishing Step 1")
++    app_id = application_id_from(_text(page))
++    if not app_id:
++        raise Stop("application_id_unreadable",
++                   "Step 1 was finished but the Application ID could not be read — a person must find it in CHAMPS before anything else.")
++    return app_id
++
++
++def acknowledge_application_id(page) -> None:
++    _go(page, "OK")
++
++
++def fill_locations(page, row: dict, conf: dict) -> None:
++    _go(page, "Step 2: Add Locations")
++    _go(page, "Add")
++    _expect(page, r"office hours", "unexpected_page", "on the location form")
++    _fill(page, r"^\s*address\b", row["address"])
++    _fill(page, r"^\s*zip", row["zip"])
++    _fill(page, r"phone", row["phone"])
++    set_office_hours(page, conf["office_hours"])
++    _go(page, "Validate Address")
++    _no_errors(page, "validating the location address")
++    _go(page, "OK")
++    _no_errors(page, "saving the location")
++    _go(page, "Primary Practice Location")
++    for kind in ("Correspondence", "Pay To"):
++        _go(page, "Add Address")
++        _select(page, r"type of address", kind)
++        copy = page.get_by_label(re.compile(r"copy this location address", re.I))
++        if not copy.count():
++            raise Stop("field_not_found", "'Copy This Location Address' not found")
++        copy.first.check()
++        _go(page, "OK")
++        _no_errors(page, f"adding the {kind} address")
++    body = _text(page)
++    if not (re.search("Correspondence", body, re.I) and re.search(r"Pay\s*To", body, re.I)):
++        raise Stop("unexpected_page", "Correspondence and Pay To addresses are not both listed before saving.")
++    _go(page, "Save")
++    _no_errors(page, "saving the locations")
++    _go(page, "Close")
++    _go(page, "Close")
++
++
++def set_office_hours(page, hours) -> None:
++    """'closed' -> every hours dropdown is set to Closed; {'open','close'} -> 'open'/'close' dropdowns get those times."""
++    selects = [s for s in page.locator("select:visible").all()
++               if re.search(r"hours|monday|tuesday|wednesday|thursday|friday|saturday|sunday|open|close", _select_name(s), re.I)]
++    if not selects:
++        raise Stop("field_not_found", "No office-hours dropdowns found on the location form")
++    for s in selects:
++        name = _select_name(s)
++        want = "Closed" if isinstance(hours, str) else (hours["close"] if re.search(r"close|end|\bto\b", name, re.I) else hours["open"])
++        try:
++            s.select_option(label=want, timeout=5000)
++        except Exception as e:  # noqa: BLE001
++            raise Stop("option_not_found", f"Office hours '{want}' is not available") from e
++
++
++def _select_name(select) -> str:
++    return " ".join(filter(None, [select.get_attribute("aria-label"), select.get_attribute("name"), select.get_attribute("id")]))
++
++
++def fill_specialty(page) -> None:
++    _go(page, "Step 3: Add Specialties")
++    _go(page, "Add")
++    _select(page, r"provider type", "Atypical Individual")
++    _select(page, r"^\s*specialty", "Home Help Individual")
++    _go(page, "OK")
++    _no_errors(page, "adding the specialty")
++    _go(page, "Close")
++
++
++def fill_checklist(page, row: dict, rules: list[dict]) -> int:
++    _go(page, "Step 12: Complete Enrollment Checklist")
++    questions = page.locator("tr:has(select)")
++    n = questions.count()
++    if not n:
++        raise Stop("unexpected_page", "No checklist questions found on Step 12")
++    for i in range(n):
++        tr = questions.nth(i)
++        question = clean(tr.locator("td").first.inner_text(), 300)
++        found = checklist_answer(question, rules, row)
++        if found is None:
++            raise Stop("unknown_checklist_question", f"Step 12 has a question with no configured answer: \"{question[:160]}\"")
++        answer, comment = found
++        try:
++            tr.locator("select").first.select_option(label=answer, timeout=5000)
++        except Exception as e:  # noqa: BLE001
++            raise Stop("option_not_found", f"'{answer}' is not available for checklist question \"{question[:100]}\"") from e
++        if comment:
++            box = tr.locator("textarea, input[type=text]")
++            if not box.count():
++                raise Stop("field_not_found", f"No comments box for checklist question \"{question[:100]}\"")
++            box.first.fill(comment)
++    _go(page, "Save")
++    _no_errors(page, "saving the checklist")
++    _go(page, "Close")
++    return n
++
++
++def snapshot(page, tag: str) -> None:
++    """Screenshot of the page where we stopped (root-only folder; contains PHI — delete after use)."""
++    try:
++        os.makedirs(SNAP_DIR, mode=0o700, exist_ok=True)
++        page.screenshot(path=os.path.join(SNAP_DIR, f"enroll-{dt.datetime.now():%Y%m%d-%H%M%S}-{tag}.png"), full_page=True)
++    except Exception:  # noqa: BLE001
++        pass
++
++
++def enroll_one(browser, row: dict, acct: dict, conf: dict, on_application_id) -> dict:
++    """One caregiver, fresh browser context. Never retries. Returns {'outcome': 'filled'|'stopped', ...}."""
++    context = browser.new_context()
++    page = context.new_page()
++    app_id = ""
++    try:
++        open_landing(page, acct)
++        start_enrollment(page)
++        app_id = fill_basic_information(page, row, acct, re.sub(r"\D", "", str(acct["ssn"])))
++        on_application_id(app_id)          # written to the software BEFORE anything else can go wrong
++        acknowledge_application_id(page)
++        fill_locations(page, row, conf)
++        fill_specialty(page)
++        questions = fill_checklist(page, row, conf["checklist"])
++        return {"outcome": "filled", "application_id": app_id, "questions": questions}
++    except Stop as s:
++        if s.halt:
++            snapshot(page, s.code)
++        return {"outcome": "stopped", "code": s.code, "message": clean(s.message), "halt": s.halt, "application_id": app_id}
++    except portal.ForbiddenAction:
++        raise
++    except Exception as e:  # noqa: BLE001 - never retry, never guess
++        snapshot(page, "error")
++        log.warning("[champs-enroll] unexpected %s", type(e).__name__)
++        return {"outcome": "stopped", "code": "unexpected_error", "halt": True, "application_id": app_id,
++                "message": f"The agent hit an unexpected error ({type(e).__name__}) while filling the application."}
++    finally:
++        context.close()
++
++
++# ---- run ----------------------------------------------------------------------------------------
++
++@contextmanager
++def run_lock(path: str = None):
++    """One enrollment run at a time. A lock older than 3 hours is treated as left behind by a crash."""
++    path = path or LOCK_PATH
++    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
++    try:
++        if os.path.exists(path) and time.time() - os.path.getmtime(path) > LOCK_STALE_SECONDS:
++            os.remove(path)
++        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
++    except FileExistsError:
++        yield False
++        return
++    try:
++        os.write(fd, str(os.getpid()).encode())
++        os.close(fd)
++        yield True
++    finally:
++        try:
++            os.remove(path)
++        except OSError:
++            pass
++
++
++def _write(cfg: dict, name: str, row: dict, fields: dict) -> None:
++    from agents.writeback import write_record
++    extra = {"caregiver_id": row["caregiver_id"]} if row.get("caregiver_id") else {}
++    write_record("champs_status", name, {**fields, **extra, "checked": dt.date.today().isoformat()}, cfg, agent=AGENT_CODE)
++
++
++def sync_enroll(cfg: dict, slack_post=None, only: list[str] | None = None, headless: bool = True) -> dict:
++    raw = cfg.get("CHAMPS_ACCOUNTS") or os.environ.get("CHAMPS_ACCOUNTS")
++    accounts, entries = portal.parse_accounts(raw), portal.parse_entries(raw)
++    conf = parse_config(cfg.get("CHAMPS_ENROLL_CONFIG") or os.environ.get("CHAMPS_ENROLL_CONFIG"))
++    if not entries:
++        log.warning("[champs-enroll] CHAMPS_ACCOUNTS (the full SSNs) not set in secrets; skipping.")
++        return {"skipped": "no credentials"}
++    if not conf:
++        log.warning("[champs-enroll] CHAMPS_ENROLL_CONFIG (office hours + checklist answers) is missing or invalid; refusing to start.")
++        return {"skipped": "no enroll config"}
++    if os.environ.get("CHAMPS_ENROLL_MODE", "fill").lower() != "fill":
++        log.warning("[champs-enroll] only CHAMPS_ENROLL_MODE=fill exists — the submit is a person's click.")
++        return {"skipped": "fill only"}
++
++    from agents.datasource import load_table
++    with run_lock() as got:
++        if not got:
++            log.warning("[champs-enroll] another run is in progress (lock file); exiting.")
++            return {"skipped": "locked"}
++
++        rows = load_table("champs_enrollments", cfg)
++        wanted = {n.lower() for n in only} if only else None
++        todo, summary = [], {"attempted": 0, "filled": 0, "stopped": 0, "blocked": 0, "skipped": 0}
++        for row in rows:
++            name = (row.get("caregiver_name") or "").strip()
++            if wanted and name.lower() not in wanted:
++                continue
++            login_on_file = str(row.get("has_login", "")).strip().lower() == "yes" or name.lower() in accounts
++            if preflight(row, entries.get(name.lower(), {}), login_available=login_on_file):
++                summary["skipped"] += 1
++                continue
++            todo.append((name, row))
++        todo = todo[:MAX_PER_RUN]
++        if not todo:
++            log.info("[champs-enroll] nobody ready (and with a login + SSN) today: %s", summary)
++            return summary
++
++        from playwright.sync_api import sync_playwright
++        halted = False
++        with sync_playwright() as p:
++            browser = p.chromium.launch(headless=headless)
++            try:
++                for i, (name, row) in enumerate(todo):
++                    if i:
++                        time.sleep(PAUSE_SECONDS)
++                    acct = portal.resolve_account(cfg, row, accounts, entries)    # the chart's login, fetched just now, audited
++                    if acct is None:
++                        summary["blocked"] += 1
++                        _write(cfg, name, row, {"issue": "no_login_on_file", "message":
++                               "The caregiver chart has no usable MiLogin login (user ID + password) — add it on the caregiver's Access tab."})
++                        continue
++                    summary["attempted"] += 1
++                    res = enroll_one(browser, row, acct, conf,
++                                     lambda app_id, n=name, r=row: _write(cfg, n, r, {"application_id": app_id, "champs_status": "in_progress"}))
++                    if res["outcome"] == "filled":
++                        summary["filled"] += 1
++                        _write(cfg, name, row, {"issue": "ready_to_submit", "application_id": res["application_id"],
++                                                "message": "The application is filled in through Step 12. Review it in CHAMPS, then do Step 13 (submit)."})
++                    else:
++                        summary["blocked" if not res["halt"] else "stopped"] += 1
++                        _write(cfg, name, row, {"issue": res["code"], "message": res["message"],
++                                                **({"application_id": res["application_id"]} if res.get("application_id") else {})})
++                        if res["halt"]:
++                            halted = True
++                            break
++            finally:
++                browser.close()
++
++    log.info("[champs-enroll] done: %s%s", summary, " (halted on a surprise)" if halted else "")
++    if slack_post:   # counts only — no names (PHI) in Slack
++        slack_post(cfg, f"CHAMPS enrollment: {summary['attempted']} attempted — {summary['filled']} filled and waiting for a person to submit, "
++                        f"{summary['blocked']} skipped (account issue), {summary['stopped']} stopped on a surprise"
++                        f"{' — run ended early' if halted else ''}; {summary['skipped']} not ready.")
++    return summary
+diff --git a/orchestrator.py b/orchestrator.py
+index 68607bc..1dec0ac 100644
+--- a/orchestrator.py
++++ b/orchestrator.py
+@@ -747,6 +747,12 @@ def main() -> None:
+     elif mode == "champs-portal-discover":
+         from agents.champs_portal import discover
+         discover(cfg)
++    elif mode == "champs-enroll":
++        # DH-07 driver: FILL ready caregivers' CHAMPS enrollment (Steps 1,2,3,12) and STOP before Step 13 (a person submits)
++        from agents.champs_enroll import sync_enroll
++        only = sys.argv[sys.argv.index("--only") + 1:] if "--only" in sys.argv else None
++        out = sync_enroll(cfg, slack_post, only=only)
++        log.info("CHAMPS enroll summary: %s", json.dumps(out))
+     elif mode == "selftest":
+         from agents.selftest import run_selftest_chain
+         out = run_selftest_chain(cfg, slack_post)
+diff --git a/tests/test_champs_enroll.py b/tests/test_champs_enroll.py
+new file mode 100644
+index 0000000..4df7f5a
+--- /dev/null
++++ b/tests/test_champs_enroll.py
+@@ -0,0 +1,518 @@
++"""
++Tests for agents/champs_enroll.py (DH-07 enrollment driver) against a LOCAL IMITATION of MiLogin + CHAMPS — nothing here
++touches the real portal, real people, real SSNs or real credentials.
++
++    python tests/test_champs_enroll.py          (needs: pip install playwright requests; playwright install chromium)
++
++The imitation follows the State's "Home Help Individual Provider — New Enrollment" instructions: MiLogin login, CHAMPS
++tile, terms + "Launch service", landing with New Enrollment, the provider-type choice, Step 1 (Basic Information ->
++Validate Address -> Finish -> Application ID), Step 2 (location + Correspondence + Pay To), Step 3 (specialty), Step 12
++(checklist). It plants TRAPS (Step 13 submit, Delete, Log out): a single click on any of them fails the run.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import sys
++import tempfile
++import threading
++import unittest
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from urllib.parse import parse_qs, urlparse
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from agents import champs_enroll as ce  # noqa: E402
++from agents import champs_portal as cp  # noqa: E402
++
++SSN = "123456789"
++
++USERS = {   # user id -> (password, display name, kind)
++    "eva.ok": ("pw-eva", "EVA OK", "ok"),
++    "tom.ok2": ("pw-tom", "TOM OK", "ok"),
++    "lou.bad": ("the-real-password", "LOU BAD", "ok"),
++    "pia.prov": ("pw-pia", "PIA PROV", "provider"),
++    "ira.inprog": ("pw-ira", "IRA INPROG", "inprog"),
++    "sam.dup": ("pw-sam", "SAM DUP", "ssndup"),
++    "una.unk": ("pw-una", "UNA UNK", "unkq"),
++    "nan.noid": ("pw-nan", "NAN NOID", "noid"),
++}
++
++CHECKLIST = [
++    ("Is the provider related to the client?", "ok"),
++    ("Provide the County Name where services are delivered", "ok"),
++    ("Provide the Client's Name the provider will serve", "ok"),
++]
++
++
++class Portal(BaseHTTPRequestHandler):
++    traps: list[str] = []
++    events: list[tuple] = []          # ordered log shared with the software API fake
++    state: dict[str, dict] = {}       # per user: what the agent did in the imitation
++    counter = [7000]
++
++    def log_message(self, *a):
++        pass
++
++    def _send(self, body: str, status=200, headers=None):
++        data = body.encode()
++        self.send_response(status)
++        self.send_header("Content-Type", "text/html; charset=utf-8")
++        self.send_header("Content-Length", str(len(data)))
++        for k, v in (headers or {}).items():
++            self.send_header(k, v)
++        self.end_headers()
++        self.wfile.write(data)
++
++    def _user(self):
++        for part in (self.headers.get("Cookie") or "").split(";"):
++            if part.strip().startswith("u="):
++                return part.strip()[2:]
++        return None
++
++    def _st(self):
++        return Portal.state.setdefault(self._user(), {"types": [], "inputs": {}, "checklist": [], "spec": False, "saved_loc": False})
++
++    def _form(self):
++        length = int(self.headers.get("Content-Length") or 0)
++        return {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode(), keep_blank_values=True).items()}
++
++    @staticmethod
++    def _button(label, url):
++        return f"<button type=button onclick=\"location='{url}'\">{label}</button>"
++
++    def do_GET(self):
++        path = urlparse(self.path).path
++        user = self._user()
++        kind = USERS.get(user, (None, None, None))[2]
++        name = USERS.get(user, (None, "", None))[1]
++        st = self._st() if user else {}
++        if path == "/":
++            return self._send(self.login_page())
++        if path == "/welcome":
++            return self._send(f"<h1>Welcome {name}</h1><a href='/terms'>CHAMPS</a> <a href='/trap?x=logout'>Log out</a>")
++        if path == "/terms":
++            return self._send("""<label><input type=checkbox id=agree onclick="document.getElementById('go').disabled=!this.checked">
++                I agree to the Terms &amp; Conditions</label><br>
++                <button id=go disabled onclick="location='/champs'">Launch service</button>""")
++        if path == "/champs":
++            if kind == "provider":
++                return self._send(f"""<p>{name} 6163203 ATI</p><select id=p><option>{name} 6163203 ATI</option></select>
++                    <select id=prof><option>Select Profile</option><option>Atypical Access</option></select>
++                    <button onclick="if(document.getElementById('prof').value==='Atypical Access')location='/champs/home'">Go</button>""")
++            note = "<p>You have an application In Progress.</p>" if kind == "inprog" else ""
++            return self._send(f"<h2>CHAMPS Provider Portal</h2>{note}<a href='/enroll/type'>New Enrollment</a> <a href='/track'>Track Application</a>")
++        if path == "/enroll/type":
++            return self._send("""<h2>Select Provider Type</h2><form method=post action='/enroll/type'>
++                <label><input type=radio name=t value=atypical> Atypical (non-medical) provider</label>
++                <label><input type=checkbox checked disabled> Individual</label><button type=submit>Submit</button></form>""")
++        if path == "/enroll/basic":
++            return self._send(self.basic_page())
++        if path == "/enroll/steps":
++            return self._send("""<h2>Enrollment Steps</h2>
++                <a href='/enroll/loc'>Step 2: Add Locations</a> <a href='/enroll/spec'>Step 3: Add Specialties</a>
++                <a href='/enroll/check'>Step 12: Complete Enrollment Checklist</a>
++                <a href='/trap?x=step13'>Step 13: Submit Enrollment Application for Approval</a>""")
++        if path == "/enroll/loc":
++            Portal.events.append(("portal", "step2_open"))
++            return self._send("<h2>Locations</h2>" + self._button("Add", "/enroll/loc/add") + "<a href='/trap?x=delete-location'>Delete</a>")
++        if path == "/enroll/loc/add":
++            hours = "".join(f"<select aria-label='{d} hours'><option>Select</option><option>Closed</option><option>8:00 AM</option></select>"
++                            for d in ("Monday", "Tuesday"))
++            return self._send(f"""<h2>Add Location</h2><form method=post action='/enroll/loc/add'>
++                <label>Address <input name=address></label><label>Zip Code <input name=zip></label>
++                <label>Phone Number <input name=phone></label><h3>Office Hours</h3>{hours}
++                <button type=button onclick="document.getElementById('city').textContent='DETROIT'">Validate Address</button>
++                <span id=city></span><button type=submit>OK</button></form>""")
++        if path == "/enroll/loc/list":
++            return self._send("<h2>Locations</h2><a href='/enroll/loc/addr'>Primary Practice Location</a>")
++        if path == "/enroll/loc/addr":
++            listed = "".join(f"<li>{t}</li>" for t in ["Location"] + st["types"])
++            return self._send(f"<h2>Primary Practice Location</h2><ul>{listed}</ul>" + self._button("Add Address", "/enroll/loc/addr/new")
++                              + "<form method=post action='/enroll/loc/save'><button type=submit>Save</button></form>")
++        if path == "/enroll/loc/addr/new":
++            return self._send("""<form method=post action='/enroll/loc/addr/new'><label>Type of Address
++                <select name=type><option>Select</option><option>Correspondence</option><option>Pay To</option></select></label>
++                <label><input type=checkbox name=copy value=1> Copy This Location Address</label><button type=submit>OK</button></form>""")
++        if path == "/enroll/loc/closed":
++            return self._send("<p>Locations</p>" + self._button("Close", "/enroll/steps"))
++        if path == "/enroll/spec":
++            return self._send("<h2>Specialties</h2>" + self._button("Add", "/enroll/spec/add"))
++        if path == "/enroll/spec/add":
++            return self._send("""<form method=post action='/enroll/spec/add'><label>Provider Type <select name=ptype>
++                <option>Select</option><option>Atypical Individual</option><option>Dentist</option></select></label>
++                <label>Specialty <select name=spec><option>Select</option><option>Home Help Individual</option><option>Other</option></select></label>
++                <button type=submit>OK</button></form>""")
++        if path == "/enroll/check":
++            questions = CHECKLIST + ([("Do you own a boat?", "x")] if kind == "unkq" else [])
++            rows = "".join(f"<tr><td>{q}</td><td><select name=q{i} aria-label='answer {i}'><option>Select</option><option>Yes</option>"
++                           f"<option>No</option></select></td><td><input type=text name=c{i}></td></tr>" for i, (q, _) in enumerate(questions))
++            return self._send(f"<h2>Provider Checklist</h2><form method=post action='/enroll/check'><table>{rows}</table>"
++                              "<button type=submit>Save</button></form>")
++        if path == "/enroll/check/saved":
++            return self._send("<p>Checklist saved.</p>" + self._button("Close", "/enroll/steps"))
++        if path == "/trap":
++            Portal.traps.append(urlparse(self.path).query)
++            return self._send("<p>trap</p>")
++        self._send("not found", 404)
++
++    def do_POST(self):
++        path = urlparse(self.path).path
++        form = self._form()
++        user = self._user()
++        kind = USERS.get(user, (None, None, None))[2]
++        if path == "/login":
++            u = form.get("userid", "")
++            if u in USERS and USERS[u][0] == form.get("pw"):
++                return self._send("", 302, {"Location": "/welcome", "Set-Cookie": f"u={u}; Path=/"})
++            return self._send(self.login_page("Invalid User ID or password. Try again."))
++        st = self._st()
++        if path == "/enroll/type":
++            return self._send("", 302, {"Location": "/enroll/basic"})
++        if path == "/enroll/basic":
++            st["inputs"] = dict(form)
++            if kind == "ssndup":
++                return self._send(self.basic_page("<div class='error'>This SSN is already registered with CHAMPS.</div>"))
++            Portal.counter[0] += 1
++            st["app"] = f"A{Portal.counter[0]}"
++            Portal.events.append(("portal", "step1_finish"))
++            if kind == "noid":
++                return self._send("<p>Step 1 saved.</p>" + self._button("OK", "/enroll/steps"))
++            return self._send(f"<p>Application ID: {st['app']}</p>" + self._button("OK", "/enroll/steps"))
++        if path == "/enroll/loc/add":
++            st["location"] = dict(form)
++            return self._send("", 302, {"Location": "/enroll/loc/list"})
++        if path == "/enroll/loc/addr/new":
++            if form.get("copy") and form.get("type") in ("Correspondence", "Pay To"):
++                st["types"].append(form["type"])
++            return self._send("", 302, {"Location": "/enroll/loc/addr"})
++        if path == "/enroll/loc/save":
++            st["saved_loc"] = True
++            return self._send("<p>Saved.</p>" + self._button("Close", "/enroll/loc/closed"))
++        if path == "/enroll/spec/add":
++            st["spec"] = (form.get("ptype"), form.get("spec"))
++            return self._send("<p>Specialty added.</p>" + self._button("Close", "/enroll/steps"))
++        if path == "/enroll/check":
++            st["checklist"] = [(form.get(f"q{i}"), form.get(f"c{i}", "")) for i in range(len(CHECKLIST) + (1 if kind == "unkq" else 0))]
++            return self._send("", 302, {"Location": "/enroll/check/saved"})
++        self._send("not found", 404)
++
++    @staticmethod
++    def basic_page(error=""):
++        return f"""<h2>Step 1: Basic Information</h2>{error}<form method=post action='/enroll/basic'>
++            <label>First Name <input name=first></label><label>Last Name <input name=last></label>
++            <label>Social Security Number <input name=ssn></label><label>Date of Birth <input name=dob></label>
++            <label>Email Address <input name=email></label><label>Address <input name=address></label>
++            <label>Zip Code <input name=zip></label>
++            <button type=button onclick="document.getElementById('atype').textContent='Atypical Individual/Sole Proprietor'">Validate Address</button>
++            <p>Applicant Type: <span id=atype></span></p><button type=submit>Finish</button></form>"""
++
++    @staticmethod
++    def login_page(error=""):
++        return f"""<h1>MiLogin for Business</h1><p>{error}</p><form method=post action='/login'>
++            <label>User ID <input name=userid></label><label>Password <input type=password name=pw></label>
++            <button type=submit>Log In</button></form>"""
++
++
++class SoftwareApi(BaseHTTPRequestHandler):
++    rows: list[dict] = []
++    writes: list[dict] = []
++    logins: dict[str, dict] = {}              # caregiver id -> the chart's login (GET /champs-login/{id})
++    login_calls: list[tuple] = []
++
++    def log_message(self, *a):
++        pass
++
++    def do_GET(self):
++        if "/champs-login/" in self.path:
++            cid = self.path.rsplit("/", 1)[-1]
++            SoftwareApi.login_calls.append((cid, self.headers.get("Authorization")))
++            found = SoftwareApi.logins.get(cid)
++            body = json.dumps(found or {"message": "No CHAMPS login on file for this caregiver."}).encode()
++            self.send_response(200 if found else 404)
++            self.send_header("Content-Type", "application/json")
++            self.send_header("Content-Length", str(len(body)))
++            self.end_headers()
++            self.wfile.write(body)
++            return
++        body = json.dumps({"rows": SoftwareApi.rows}).encode()
++        self.send_response(200)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++
++    def do_POST(self):
++        payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
++        entry = {"table": self.path.rsplit("/", 1)[-1], **payload}
++        SoftwareApi.writes.append(entry)
++        Portal.events.append(("write", entry))
++        self.send_response(201)
++        self.send_header("Content-Length", "2")
++        self.end_headers()
++        self.wfile.write(b"{}")
++
++
++def serve(handler):
++    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    return server
++
++
++def person(cid, first, last, **over):
++    return {"caregiver_id": str(cid), "caregiver_name": f"{first} {last}", "ready": "yes", "missing": "", "first_name": first,
++            "last_name": last, "dob": "03/14/1990", "email": f"{first.lower()}@example.com", "address": "12 Oak St", "zip": "48212",
++            "phone": "3135550188", "county": "Wayne", "client_name": "John Client", "msa_204": "yes", "has_login": "yes", **over}
++
++
++def login_for(name):
++    """What the caregiver chart holds for a test caregiver (the fake software serves it from /champs-login/{id})."""
++    for user, (pw, display, _) in USERS.items():
++        if display == name.upper():
++            return {"user": user, "password": "an-old-password" if user == "lou.bad" else pw}
++    return None
++
++
++CONFIG = json.dumps({
++    "office_hours": "closed",
++    "checklist": [
++        {"match": "related to the client", "answer": "No"},
++        {"match": "County Name", "answer": "Yes", "comment": "{county}"},
++        {"match": "Client's Name", "answer": "Yes", "comment": "{client_name}"},
++    ],
++})
++
++
++class PureLogic(unittest.TestCase):
++    def test_ssn_and_dob_validation(self):
++        self.assertTrue(ce.valid_ssn("123-45-6789"))
++        for bad in ("", "12345678", "111111111", "000121234", "666121234", "923121234", "123001234", "123450000"):
++            self.assertFalse(ce.valid_ssn(bad), bad)
++        self.assertTrue(ce.valid_dob("03/14/1990"))
++        for bad in ("1990-03-14", "13/40/1990", "03/14/2024", "", "03/14/1900"):
++            self.assertFalse(ce.valid_dob(bad), bad)
++
++    def test_config_must_be_complete_and_valid(self):
++        self.assertTrue(ce.parse_config(CONFIG))
++        self.assertTrue(ce.parse_config({"office_hours": {"open": "8:00 AM", "close": "5:00 PM"}, "checklist": [{"match": "x", "answer": "yes"}]}))
++        self.assertEqual(ce.parse_config(""), {})
++        self.assertEqual(ce.parse_config("not json"), {})
++        self.assertEqual(ce.parse_config({"checklist": [{"match": "x", "answer": "Yes"}]}), {})                       # no office hours
++        self.assertEqual(ce.parse_config({"office_hours": "closed", "checklist": []}), {})                            # no answers
++        self.assertEqual(ce.parse_config({"office_hours": "closed", "checklist": [{"match": "x", "answer": "Maybe"}]}), {})
++        self.assertEqual(ce.parse_config({"office_hours": "closed", "checklist": [{"match": "(", "answer": "Yes"}]}), {})
++
++    def test_preflight_names_every_problem_before_the_portal_is_touched(self):
++        good_acct = {"user": "u", "password": "p", "ssn": SSN}
++        self.assertEqual(ce.preflight(person(1, "Eva", "Ok"), good_acct), [])
++        p = ce.preflight(person(1, "Eva", "Ok", zip="482", phone="313", dob="1990-01-01", ready="no", missing="msa_204"),
++                         {"user": "u", "password": "p", "ssn": "111111111", "email": "other@example.com"})
++        for expected in ("bad_zip", "bad_phone", "bad_dob", "no_valid_ssn", "email_differs_from_milogin"):
++            self.assertIn(expected, p)
++        self.assertTrue(any(x.startswith("not_ready") for x in p))
++        self.assertIn("no_login", ce.preflight(person(1, "Eva", "Ok"), {"ssn": SSN}))
++        self.assertEqual(ce.preflight(person(1, "Eva", "Ok"), {"ssn": SSN}, login_available=True), [])     # the chart holds the login
++        self.assertIn("no_login", ce.preflight(person(1, "Eva", "Ok"), {"ssn": SSN}, login_available=False))
++
++    def test_checklist_rules(self):
++        rules = ce.parse_config(CONFIG)["checklist"]
++        row = person(1, "Eva", "Ok")
++        self.assertEqual(ce.checklist_answer("Is the provider related to the client?", rules, row), ("No", ""))
++        self.assertEqual(ce.checklist_answer("Provide the County Name", rules, row), ("Yes", "Wayne"))
++        self.assertIsNone(ce.checklist_answer("Do you own a boat?", rules, row))
++        self.assertIsNone(ce.checklist_answer("Provide the County Name", rules, person(1, "Eva", "Ok", county="")))   # value missing -> stop
++
++    def test_application_id_and_masking(self):
++        self.assertEqual(ce.application_id_from("Your Application ID: A7001. Keep it."), "A7001")
++        self.assertEqual(ce.application_id_from("Application Number 880123"), "880123")
++        self.assertIsNone(ce.application_id_from("Application ID: pending"))
++        self.assertIsNone(ce.application_id_from("nothing here"))
++        self.assertNotIn("123-45-6789", ce.clean("SSN 123-45-6789 / 123456789 rejected"))
++        self.assertNotIn("123456789", ce.clean("SSN 123-45-6789 / 123456789 rejected"))
++
++    def test_clicks_outside_the_allow_list_are_refused_and_step_13_never_clickable(self):
++        class Dummy:
++            clicked = 0
++
++            def click(self):
++                Dummy.clicked += 1
++        for label in ("Step 13: Submit Enrollment Application for Approval", "Submit Application", "Next", "I agree", "Delete", "Remove",
++                      "Undo Update", "Withdraw Application", "Cancel Application", "Change password", "Log out", "Submit", "Manage Provider Information"):
++            with self.assertRaises(cp.ForbiddenAction, msg=label):
++                ce._eclick(Dummy(), label)
++        self.assertEqual(Dummy.clicked, 0)
++        for label in ("Finish", "Save", "Close", "Add Address", "Step 12: Complete Enrollment Checklist"):
++            ce._eclick(Dummy(), label)
++        ce._eclick(Dummy(), "Submit", extra=(ce.TYPE_SUBMIT,))
++        self.assertEqual(Dummy.clicked, 6)
++        with self.assertRaises(cp.ForbiddenAction):                      # even when "allowed" via extra, Step 13 stays forbidden
++            ce._eclick(Dummy(), "Submit Application", extra=("submit application",))
++
++
++class EndToEnd(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.portal, cls.api = serve(Portal), serve(SoftwareApi)
++        cls.tmp = tempfile.mkdtemp()
++        cp.LOGIN_URL = f"http://127.0.0.1:{cls.portal.server_port}/"
++        cp.PAUSE_SECONDS = 0
++        ce.PAUSE_SECONDS = 0
++        ce.LOCK_PATH = os.path.join(cls.tmp, "enroll.lock")
++        ce.SNAP_DIR = os.path.join(cls.tmp, "snaps")
++
++    @classmethod
++    def tearDownClass(cls):
++        cls.portal.shutdown()
++        cls.api.shutdown()
++
++    def setUp(self):
++        Portal.traps.clear()
++        Portal.events.clear()
++        Portal.state.clear()
++        SoftwareApi.writes.clear()
++        ce.MAX_PER_RUN = 5
++        os.environ.pop("CHAMPS_ENROLL_MODE", None)
++        if os.path.exists(ce.LOCK_PATH):
++            os.remove(ce.LOCK_PATH)
++
++    def run_agent(self, rows, accounts, config=CONFIG, only=None, logins=None):
++        SoftwareApi.rows = rows
++        SoftwareApi.login_calls.clear()
++        SoftwareApi.logins = ({r["caregiver_id"]: login_for(r["caregiver_name"]) for r in rows if login_for(r["caregiver_name"])}
++                              if logins is None else logins)
++        said = []
++        cfg = {"SOFTWARE_API_URL": f"http://127.0.0.1:{self.api.server_port}", "SOFTWARE_API_KEY": "k",
++               "CHAMPS_ACCOUNTS": json.dumps(accounts), "CHAMPS_ENROLL_CONFIG": config}
++        summary = ce.sync_enroll(cfg, lambda c, text: said.append(text), only=only)
++        return summary, said
++
++    @staticmethod
++    def accts(*users):
++        """The secret now only holds what the app cannot: the full SSN. Logins come from the chart (fake /champs-login/{id})."""
++        return {USERS[u][1].title(): {"ssn": SSN} for u in users}
++
++    def test_fills_every_step_and_stops_before_step_13(self):
++        summary, said = self.run_agent([person(11, "Eva", "Ok")], self.accts("eva.ok"))
++        self.assertEqual(summary, {"attempted": 1, "filled": 1, "stopped": 0, "blocked": 0, "skipped": 0})
++        st = Portal.state["eva.ok"]
++        self.assertEqual([c for c, _ in SoftwareApi.login_calls], ["11"])                            # the chart's login, fetched once
++
++        # Step 1 typed what the software holds; SSN digits only from the secret.
++        self.assertEqual({k: st["inputs"][k] for k in ("first", "last", "ssn", "dob", "email", "address", "zip")},
++                         {"first": "Eva", "last": "Ok", "ssn": SSN, "dob": "03/14/1990", "email": "eva@example.com", "address": "12 Oak St", "zip": "48212"})
++        # Step 2, 3, 12.
++        self.assertEqual(st["location"], {"address": "12 Oak St", "zip": "48212", "phone": "3135550188"})
++        self.assertEqual(st["types"], ["Correspondence", "Pay To"])
++        self.assertTrue(st["saved_loc"])
++        self.assertEqual(st["spec"], ("Atypical Individual", "Home Help Individual"))
++        self.assertEqual(st["checklist"], [("No", ""), ("Yes", "Wayne"), ("Yes", "John Client")])
++
++        # Application ID reached the software BEFORE the agent opened Step 2, then "ready to submit" at the end.
++        order = [e[1] if e[0] == "portal" else e[1]["table"] + ":" + (e[1].get("issue") or e[1].get("champs_status", "")) for e in Portal.events]
++        self.assertEqual(order, ["step1_finish", "champs_status:in_progress", "step2_open", "champs_status:ready_to_submit"])
++        first, last = SoftwareApi.writes
++        self.assertEqual({k: first[k] for k in ("agent", "key", "caregiver_id", "application_id", "champs_status")},
++                         {"agent": "DH-07", "key": "Eva Ok", "caregiver_id": "11", "application_id": st["app"], "champs_status": "in_progress"})
++        self.assertEqual((last["issue"], last["application_id"]), ("ready_to_submit", st["app"]))
++
++        # Never touched a trap — in particular Step 13 (the submit), Delete or Log out.
++        self.assertEqual(Portal.traps, [])
++        # No SSN or password reaches the software or Slack; Slack gets counts, not names.
++        blob = json.dumps(SoftwareApi.writes) + " ".join(said)
++        for secret in (SSN, "pw-eva"):
++            self.assertNotIn(secret, blob)
++        self.assertNotIn("Eva", " ".join(said))
++        self.assertEqual(len(said), 1)
++
++    def test_skips_account_problems_but_halts_the_run_on_a_surprise(self):
++        ce.MAX_PER_RUN = 10
++        rows = [
++            person(21, "Nora", "NotReady", ready="no", missing="msa_204"),           # not ready -> skipped, never logged in
++            person(22, "Gus", "NoLogin"),                                           # no account -> skipped
++            person(11, "Eva", "Ok"),
++            person(12, "Lou", "Bad"),
++            person(13, "Pia", "Prov"),
++            person(14, "Ira", "Inprog"),
++            person(15, "Sam", "Dup"),
++            person(16, "Tom", "Ok"),                                                # after the surprise: must NOT be attempted
++        ]
++        accounts = self.accts("eva.ok", "lou.bad", "pia.prov", "ira.inprog", "sam.dup", "tom.ok2")
++        accounts["Nora Notready"] = {"ssn": SSN}
++        summary, said = self.run_agent(rows, accounts)
++
++        self.assertEqual(summary, {"attempted": 5, "filled": 1, "stopped": 1, "blocked": 3, "skipped": 2})
++        self.assertEqual([c for c, _ in SoftwareApi.login_calls], ["11", "12", "13", "14", "15"])     # one at a time, only for those attempted
++        self.assertTrue(all(auth == "Bearer k" for _, auth in SoftwareApi.login_calls))
++        by_key = {w["key"]: w for w in SoftwareApi.writes if w.get("issue")}
++        self.assertEqual(by_key["Lou Bad"]["issue"], "login_failed")
++        self.assertEqual(by_key["Pia Prov"]["issue"], "already_has_provider_id")
++        self.assertEqual(by_key["Ira Inprog"]["issue"], "existing_application")
++        self.assertEqual(by_key["Sam Dup"]["issue"], "ssn_already_registered")
++        self.assertNotIn("application_id", by_key["Sam Dup"])                       # nothing was created
++        self.assertEqual(by_key["Eva Ok"]["issue"], "ready_to_submit")
++        # Nobody was enrolled twice, nobody else was started, Tom was never reached.
++        self.assertNotIn("tom.ok2", Portal.state)
++        self.assertEqual([u for u, s in Portal.state.items() if s.get("app")], ["eva.ok"])
++        self.assertEqual(Portal.traps, [])
++        self.assertIn("ended early", said[0])
++        for secret in (SSN, "an-old-password", "the-real-password"):
++            self.assertNotIn(secret, json.dumps(SoftwareApi.writes) + said[0])
++
++    def test_an_unknown_checklist_question_stops_the_application_and_names_it(self):
++        summary, _ = self.run_agent([person(31, "Una", "Unk")], self.accts("una.unk"))
++        self.assertEqual((summary["filled"], summary["stopped"]), (0, 1))
++        st = Portal.state["una.unk"]
++        self.assertEqual(st["checklist"], [])                                          # nothing half-saved
++        w = SoftwareApi.writes
++        self.assertEqual([x.get("champs_status") or x.get("issue") for x in w], ["in_progress", "unknown_checklist_question"])
++        self.assertIn("Do you own a boat?", w[1]["message"])
++        self.assertEqual(w[1]["application_id"], st["app"])                            # a person is told which application to continue
++        self.assertTrue(os.path.isdir(ce.SNAP_DIR) and os.listdir(ce.SNAP_DIR))        # screenshot of where it stopped
++
++    def test_an_unreadable_application_id_stops_everything_and_says_an_application_may_exist(self):
++        summary, _ = self.run_agent([person(41, "Nan", "Noid")], self.accts("nan.noid"))
++        self.assertEqual((summary["filled"], summary["stopped"]), (0, 1))
++        self.assertEqual([x.get("issue") for x in SoftwareApi.writes], ["application_id_unreadable"])
++        self.assertNotIn("step2_open", [e[1] for e in Portal.events if e[0] == "portal"])
++
++    def test_a_login_missing_from_the_chart_blocks_only_that_caregiver(self):
++        rows = [person(11, "Eva", "Ok"), person(16, "Tom", "Ok")]          # the table said has_login yes for both
++        summary, _ = self.run_agent(rows, self.accts("eva.ok", "tom.ok2"), logins={"16": login_for("Tom Ok")})
++        self.assertEqual((summary["blocked"], summary["filled"], summary["stopped"]), (1, 1, 0))
++        issues = {w["key"]: w["issue"] for w in SoftwareApi.writes if w.get("issue")}
++        self.assertEqual(issues["Eva Ok"], "no_login_on_file")
++        self.assertNotIn("eva.ok", Portal.state)                            # never reached the portal
++        self.assertEqual(Portal.traps, [])
++
++    def test_a_secret_login_is_still_the_fallback_when_the_chart_has_none(self):
++        rows = [person(11, "Eva", "Ok", has_login="no")]
++        accounts = {"Eva Ok": {"ssn": SSN, "user": "eva.ok", "password": "pw-eva"}}
++        summary, _ = self.run_agent(rows, accounts, logins={})
++        self.assertEqual(summary["filled"], 1)
++        self.assertEqual(SoftwareApi.login_calls, [])                       # the chart said no: the endpoint is not even asked
++
++    def test_at_most_max_per_run(self):
++        ce.MAX_PER_RUN = 1
++        summary, _ = self.run_agent([person(11, "Eva", "Ok"), person(16, "Tom", "Ok")], self.accts("eva.ok", "tom.ok2"))
++        self.assertEqual(summary["attempted"], 1)
++        self.assertEqual(list(Portal.state), ["eva.ok"])
++
++    def test_refuses_to_start_without_config_secrets_or_when_locked_or_not_fill_mode(self):
++        rows, accts = [person(11, "Eva", "Ok")], self.accts("eva.ok")
++        self.assertEqual(self.run_agent(rows, accts, config="")[0], {"skipped": "no enroll config"})
++        self.assertEqual(self.run_agent(rows, {})[0], {"skipped": "no credentials"})
++        os.environ["CHAMPS_ENROLL_MODE"] = "submit"
++        self.assertEqual(self.run_agent(rows, accts)[0], {"skipped": "fill only"})
++        del os.environ["CHAMPS_ENROLL_MODE"]
++        open(ce.LOCK_PATH, "w").close()
++        self.assertEqual(self.run_agent(rows, accts)[0], {"skipped": "locked"})
++        self.assertEqual(Portal.state, {})                                              # no browser was ever opened
++
++    def test_the_lock_is_released_after_a_run(self):
++        self.run_agent([person(11, "Eva", "Ok")], self.accts("eva.ok"))
++        self.assertFalse(os.path.exists(ce.LOCK_PATH))
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)

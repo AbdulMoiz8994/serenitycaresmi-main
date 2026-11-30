@@ -1,0 +1,601 @@
+openapi: 3.0.3
+info:
+  title: Valora Partner E-Sign API
+  version: 1.0.0
+  description: |
+    Send Valora forms for electronic signature from an external system.
+
+    | Provider | Behavior | Typical result |
+    |---|---|---|
+    | **valora** (default) | Branded email + `/esign/{token}` | `esign_channel=email_link`, `signing_url` set |
+    | **docusign** | DocuSign envelope only | `esign_channel=docusign` or **422** if not configured |
+    | **auto** | Valora email always; DocuSign when credentials work | mail always; channel may be either |
+
+    **Quick test path**
+    1. Set **Testing mode** to Enabled (Settings → Security dropdown, or `POST /sandbox/testing-mode`).
+    2. Authorize with your org key (`Bearer` or `X-Api-Key`).
+    3. Call **POST /sandbox/setup** with your test inbox email.
+    4. Copy a `sample_requests.*` body into **POST /send** (valora / docusign / auto).
+    5. Poll **GET /submissions/{id}**; open `signing_url` for Valora.
+
+    Keys: org-scoped, active, scope `esign`. Issue via `php artisan esign-api:token {organization_id}`.
+  contact:
+    name: Valora Cares
+servers:
+  - url: /api/esign/v1
+    description: Current host
+tags:
+  - name: Sandbox
+    description: Testing mode toggle + disposable fixtures for Try-it-out (no .env)
+  - name: Send
+    description: Create and send signature requests
+  - name: Submissions
+    description: Status and resend
+security:
+  - BearerAuth: []
+  - ApiKeyAuth: []
+
+paths:
+  /sandbox/status:
+    get:
+      tags: [Sandbox]
+      summary: Whether e-sign testing mode is Enabled or Disabled
+      security: []
+      operationId: sandboxStatus
+      responses:
+        '200':
+          description: Current testing mode
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  enabled: { type: boolean }
+                  testing_mode: { type: string, enum: [enabled, disabled] }
+                  message: { type: string }
+
+  /sandbox/testing-mode:
+    post:
+      tags: [Sandbox]
+      summary: Enable or disable e-sign testing mode
+      description: |
+        Same control as Settings → Security → **E-sign API testing mode** dropdown.
+        Requires a valid e-sign API key. No `.env` flag.
+      operationId: sandboxUpdateTestingMode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+            examples:
+              enable:
+                summary: Enable testing mode
+                value: { enabled: true }
+              disable:
+                summary: Disable testing mode
+                value: { enabled: false }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  enabled: { type: boolean }
+                  testing_mode: { type: string, enum: [enabled, disabled] }
+                  message: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  /sandbox/setup:
+    post:
+      tags: [Sandbox]
+      summary: Create test subject + template and return ready request bodies
+      description: |
+        Requires testing mode **Enabled**. Creates a client or caregiver with the given email
+        and ensures a sandbox FormTemplate exists. Returns `sample_requests` for valora,
+        docusign, auto, and library/send — paste into Try it out. Does **not** send email by itself.
+      operationId: sandboxSetup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SandboxSetupRequest'
+            examples:
+              client_inbox:
+                summary: Client + your inbox
+                value:
+                  email: you@example.com
+                  subject_type: client
+                  full_name: API Test Signer
+              caregiver_inbox:
+                summary: Caregiver + your inbox
+                value:
+                  email: you@example.com
+                  subject_type: caregiver
+                  full_name: API Test Caregiver
+      responses:
+        '200':
+          description: Fixtures ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxSetupResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: Testing mode is Disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              example:
+                ok: false
+                error: forbidden
+                message: E-sign testing mode is Disabled. Enable it under Settings → Security → E-sign API testing mode.
+
+  /send:
+    post:
+      tags: [Send]
+      summary: Create a submission and send for e-signature
+      description: |
+        Use the **Examples** dropdown for provider-specific bodies.
+        Prefer IDs from **POST /sandbox/setup** instead of inventing subject/template ids.
+      operationId: sendForSignature
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendRequest'
+            examples:
+              valora:
+                summary: Valora — branded email + signing link
+                description: Expects 200, esign_channel=email_link, signing_url present.
+                value:
+                  template_id: 12
+                  subject_type: client
+                  subject_id: 34
+                  fields:
+                    full_name: Jane Doe
+                  provider: valora
+                  email: you@example.com
+              docusign:
+                summary: DocuSign — envelope only
+                description: Expects 200 + esign_external_id when configured; otherwise 422.
+                value:
+                  template_id: 12
+                  subject_type: client
+                  subject_id: 34
+                  fields:
+                    full_name: Jane Doe
+                  provider: docusign
+                  email: you@example.com
+      responses:
+        '200':
+          description: Sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResponse'
+              examples:
+                valora_ok:
+                  summary: Valora success
+                  value:
+                    ok: true
+                    submission:
+                      id: 99
+                      status: awaiting_signature
+                      provider_requested: valora
+                      esign_channel: email_link
+                      esign_external_id: null
+                      signing_url: https://example.com/esign/abc
+                      template_id: 12
+                      template_name: Consent
+                docusign_ok:
+                  summary: DocuSign success
+                  value:
+                    ok: true
+                    submission:
+                      id: 100
+                      status: awaiting_signature
+                      provider_requested: docusign
+                      esign_channel: docusign
+                      esign_external_id: env-123
+                      signing_url: null
+                      template_id: 12
+                      template_name: Consent
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Invalid'
+
+  /library/send:
+    post:
+      tags: [Send]
+      summary: Send forms by forms-library code
+      description: |
+        Pass library codes (e.g. `SSHC-CA`) instead of a `template_id`.
+        Same idea as chart Documents → Forms & signatures.
+        PDF must exist under `storage/app/forms-library` for each code.
+        Legacy alias: `POST /packet` (same handler).
+      operationId: sendLibraryForms
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LibrarySendRequest'
+            examples:
+              library_valora:
+                summary: Library codes + Valora
+                value:
+                  subject_type: client
+                  subject_id: 34
+                  codes: [SSHC-CA]
+                  provider: valora
+                  email: you@example.com
+                  save_primary: true
+              library_docusign:
+                summary: Library codes + DocuSign
+                value:
+                  subject_type: client
+                  subject_id: 34
+                  codes: [SSHC-CA]
+                  provider: docusign
+                  email: you@example.com
+      responses:
+        '200':
+          description: Library send result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibrarySendResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Invalid'
+
+  /submissions/{id}:
+    get:
+      tags: [Submissions]
+      summary: Get submission status
+      description: Poll until status is `signed` (or `expired` / `voided`).
+      operationId: getSubmission
+      parameters:
+        - $ref: '#/components/parameters/SubmissionId'
+      responses:
+        '200':
+          description: Submission
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /submissions/{id}/resend:
+    post:
+      tags: [Submissions]
+      summary: Resend e-sign request
+      operationId: resendSubmission
+      parameters:
+        - $ref: '#/components/parameters/SubmissionId'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                provider:
+                  $ref: '#/components/schemas/Provider'
+            examples:
+              resend_valora:
+                summary: Resend via Valora
+                value:
+                  provider: valora
+              resend_docusign:
+                summary: Resend via DocuSign
+                value:
+                  provider: docusign
+              resend_auto:
+                summary: Resend via auto
+                value:
+                  provider: auto
+      responses:
+        '200':
+          description: Resent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Invalid'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Paste the raw API key from `php artisan esign-api:token`. Swagger adds the Bearer prefix.
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+      description: Same key as Bearer — use either scheme, not both required.
+
+  parameters:
+    SubmissionId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+
+  schemas:
+    Provider:
+      type: string
+      enum: [valora, docusign, auto]
+      default: valora
+
+    SubjectType:
+      type: string
+      enum: [client, caregiver]
+      description: caregiver maps to employee form templates / staff charts.
+
+    SandboxSetupRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          description: Inbox that will receive Valora e-sign mail on /send.
+        subject_type:
+          $ref: '#/components/schemas/SubjectType'
+        full_name:
+          type: string
+          maxLength: 120
+          example: API Test Signer
+
+    SandboxSetupResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        message:
+          type: string
+        organization_id:
+          type: integer
+        subject:
+          type: object
+          properties:
+            type:
+              type: string
+            id:
+              type: integer
+            email:
+              type: string
+            name:
+              type: string
+        template:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+            slug:
+              type: string
+        sample_requests:
+          type: object
+          additionalProperties: true
+          description: Ready bodies for POST /send and POST /library/send keyed by scenario.
+        expected_results:
+          type: object
+          additionalProperties: true
+        next_steps:
+          type: array
+          items:
+            type: string
+
+    SendRequest:
+      type: object
+      required: [template_id, subject_type, subject_id]
+      properties:
+        template_id:
+          type: integer
+          minimum: 1
+        subject_type:
+          $ref: '#/components/schemas/SubjectType'
+        subject_id:
+          type: integer
+          minimum: 1
+        fields:
+          type: object
+          additionalProperties: true
+          description: Prefill field values keyed by template field key.
+        provider:
+          $ref: '#/components/schemas/Provider'
+        email:
+          type: string
+          format: email
+          description: Override recipient. If omitted, uses the subject's primary email.
+        also_primary:
+          type: boolean
+          description: When email is set, also send a copy to the subject's primary email.
+
+    LibrarySendRequest:
+      type: object
+      required: [subject_type, subject_id, codes]
+      properties:
+        subject_type:
+          $ref: '#/components/schemas/SubjectType'
+        subject_id:
+          type: integer
+          minimum: 1
+        codes:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            maxLength: 64
+          description: Forms-library codes (e.g. SSHC-CA). Only codes with esign=true are eligible.
+        provider:
+          $ref: '#/components/schemas/Provider'
+        email:
+          type: string
+          format: email
+        also_primary:
+          type: boolean
+        save_primary:
+          type: boolean
+          description: If subject has no primary email and email is provided, persist email on the subject.
+
+    Submission:
+      type: object
+      properties:
+        id:
+          type: integer
+        status:
+          type: string
+          enum:
+            - draft
+            - awaiting_signature
+            - signed
+            - voided
+            - expired
+        provider_requested:
+          type: string
+          nullable: true
+        esign_channel:
+          type: string
+          nullable: true
+          description: email_link or docusign
+        esign_external_id:
+          type: string
+          nullable: true
+          description: DocuSign envelope id when channel is docusign
+        esign_sent_at:
+          type: string
+          format: date-time
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        signed_at:
+          type: string
+          format: date-time
+          nullable: true
+        template_id:
+          type: integer
+        template_name:
+          type: string
+          nullable: true
+        signing_url:
+          type: string
+          format: uri
+          nullable: true
+          description: Present for Valora / auto when awaiting signature. Null for DocuSign-only sends.
+
+    SendResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          example: true
+        submission:
+          $ref: '#/components/schemas/Submission'
+
+    LibrarySendResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        message:
+          type: string
+        provider_requested:
+          $ref: '#/components/schemas/Provider'
+        sent:
+          type: integer
+        skipped:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: string
+        submission_ids:
+          type: array
+          items:
+            type: integer
+
+    ErrorBody:
+      type: object
+      required: [ok, error, message]
+      properties:
+        ok:
+          type: boolean
+          example: false
+        error:
+          type: string
+          enum: [unauthenticated, not_found, invalid, forbidden]
+        message:
+          type: string
+
+  responses:
+    Unauthenticated:
+      description: Missing, inactive, or insufficiently scoped API key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          example:
+            ok: false
+            error: unauthenticated
+            message: Valid e-sign API key required.
+    NotFound:
+      description: Template, subject, or submission not in the key's organization
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+    Invalid:
+      description: Validation error, DocuSign failure, already signed/voided, or no recipient
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          examples:
+            docusign_not_configured:
+              summary: DocuSign provider without credentials
+              value:
+                ok: false
+                error: invalid
+                message: DocuSign JWT not configured — using secure in-app link.
+            no_email:
+              summary: Missing recipient
+              value:
+                ok: false
+                error: invalid
+                message: No recipient email. Choose the primary email or enter a secondary email before sending.

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Import Serenity Cares into Postman</title>
+  <style>
+    body { font-family: Segoe UI, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; color: #0f172a; }
+    h1 { font-size: 1.4rem; }
+    .card { border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin: 12px 0; background: #f8fafc; }
+    code, a { word-break: break-all; }
+    button { background: #166534; color: #fff; border: 0; border-radius: 8px; padding: 10px 14px; font-weight: 700; cursor: pointer; margin: 4px 4px 4px 0; }
+    button.secondary { background: #0f766e; }
+    ol { line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <h1>Serenity Cares → Postman import</h1>
+  <p>Your Postman workspace didn’t pick up the files from disk. Use <b>Import → Link</b> with these URLs (served from your local Laragon site).</p>
+
+  <div class="card">
+    <p><b>1. In Postman:</b> click <b>Import</b> (left sidebar)</p>
+    <p><b>2.</b> Choose the <b>Link</b> tab (or paste into the URL box)</p>
+    <p><b>3.</b> Paste one URL below, click <b>Continue</b> → <b>Import</b>. Repeat for each.</p>
+  </div>
+
+  <div class="card">
+    <h3>Environments (do these first)</h3>
+    <button onclick="copy('http://valoracares.test/_postman_import/Serenitycaresmi_Local.postman_environment.json')">Copy Serenity Cares Local env URL</button>
+    <button class="secondary" onclick="copy('http://valoracares.test/_postman_import/Serenitycaresmi_Local_Runtime.postman_environment.json')">Copy Serenity Cares Local Runtime env URL</button>
+    <p><code id="e1">http://valoracares.test/_postman_import/Serenitycaresmi_Local.postman_environment.json</code></p>
+    <p><code id="e2">http://valoracares.test/_postman_import/Serenitycaresmi_Local_Runtime.postman_environment.json</code></p>
+  </div>
+
+  <div class="card">
+    <h3>Collections</h3>
+    <button onclick="copy('http://valoracares.test/_postman_import/01_Auth.postman_collection.json')">Copy 01 Auth</button>
+    <button onclick="copy('http://valoracares.test/_postman_import/02_Sigma_Import_API.postman_collection.json')">Copy 02 Sigma</button>
+    <button onclick="copy('http://valoracares.test/_postman_import/03_Payroll_Import_API.postman_collection.json')">Copy 03 Payroll</button>
+    <button onclick="copy('http://valoracares.test/_postman_import/04_Agent_API.postman_collection.json')">Copy 04 Agent</button>
+    <button onclick="copy('http://valoracares.test/_postman_import/05_Mobile_Caregiver_API.postman_collection.json')">Copy 05 Mobile</button>
+  </div>
+
+  <div class="card">
+    <ol>
+      <li>After import, top-right environment dropdown → choose <b>Serenity Cares Local Runtime</b></li>
+      <li>Open collection <b>02 Sigma Import API</b> → Run</li>
+    </ol>
+    <p id="status" style="color:#166534;font-weight:700"></p>
+  </div>
+
+  <script>
+    function copy(url) {
+      navigator.clipboard.writeText(url).then(() => {
+        document.getElementById('status').textContent = 'Copied: ' + url;
+      });
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,483 @@
+diff --git a/agents/auth_units_monitor.py b/agents/auth_units_monitor.py
+index 2b74a77..8fc74ae 100644
+--- a/agents/auth_units_monitor.py
++++ b/agents/auth_units_monitor.py
+@@ -34,8 +34,12 @@ WARN_DAYS_DEFAULT = 30      # PA expiring within this window -> chase to renew
+ LOW_UNITS_PCT_DEFAULT = 0.15  # <=15% of authorized hours remaining -> chase
+ 
+ 
+-def load_auth_roster(path: str = "/opt/sshc/data/authorizations_sample.csv") -> list[dict]:
++def load_auth_roster(path: str | None = None, cfg: dict | None = None) -> list[dict]:
+     """Load active authorizations. Returns a list of raw row dicts."""
++    # No explicit file -> read the SSHC software API (sample CSV fallback), like every other agent.
++    if path is None:
++        from agents.datasource import load_table
++        return load_table("authorizations", cfg or {})
+     roster: list[dict] = []
+     if not os.path.exists(path):
+         return roster
+diff --git a/agents/compass_portal.py b/agents/compass_portal.py
+new file mode 100644
+index 0000000..e9f24a0
+--- /dev/null
++++ b/agents/compass_portal.py
+@@ -0,0 +1,291 @@
++"""
++SSHC DAAA COMPASS PORTAL AGENT — logs in to the DAAA Compass portal with a headless browser and
++brings the authorizations into the SSHC software (flow from Ali's "DAAA Portal navigation: billing"
++video + the CIM "Vendor View for Vendors" guide; see agents/daaa_kb.py).
++
++What it does (read + download ONLY):
++  1. Log in (COMPASS_USER / COMPASS_PASS from Secrets Manager `sshc/runtime` — never logged).
++  2. Vendor View -> Notices -> Current Notices: read each notice and write it to the software
++     (`compass_notices`), where it becomes a note on the client.
++  3. Vendor View -> Reports -> Service Reports: for each DAAA client, search the last name, tick
++     "Include Cost/Unit" + "Service Authorization", Generate Reports.
++  4. Report Downloads: wait until each report is "Completed", download the PDF, and upload it to the
++     software (`POST {SOFTWARE_API_URL}/files`, kind=service_authorization). The software saves it in the
++     client's file and proposes the authorization update for staff approval.
++
++What it must NEVER do (hard block in _click): Review/Archive a notice (archiving a PCSP notice is the
++vendor's electronic signature under federal law), Post bills, Send a batch, Save, Set, Clear, Delete,
++change passwords. Billing submission stays a human job.
++
++Run:   python orchestrator.py compass            # daily
++       python orchestrator.py compass-discover   # one-time calibration: screenshots + element names
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import logging
++import os
++import re
++import time
++
++log = logging.getLogger("sshc")
++
++AGENT_CODE = "CP-03"
++LOGIN_URL = os.environ.get("COMPASS_LOGIN_URL", "https://webapp.ciminc.com/CompassMI/login.seam")
++MAX_REPORTS_PER_RUN = 40          # be gentle with the portal
++REPORT_WAIT_SECONDS = 180         # how long to wait for queued reports to complete
++DISCOVER_DIR = os.environ.get("SSHC_COMPASS_DISCOVER_DIR", "/opt/sshc/state/compass-discover")
++
++# Anything matching this is never clicked, whatever page it is on.
++FORBIDDEN = re.compile(r"archive|review|send|post|save|submit|approve|delete|remove|clear|\bset\b|\badd\b|password|log ?out", re.I)
++
++
++class ForbiddenAction(RuntimeError):
++    pass
++
++
++def _click(locator, label: str) -> None:
++    if FORBIDDEN.search(label):
++        raise ForbiddenAction(f"refusing to click '{label}'")
++    locator.click()
++
++
++def _by_text(page, text: str):
++    """A clickable element by its visible text (tab, link, button)."""
++    exact = re.compile(rf"^\s*{re.escape(text)}\s*$", re.I)
++    for loc in (page.get_by_role("tab", name=exact), page.get_by_role("button", name=exact),
++                page.get_by_role("link", name=exact), page.get_by_text(exact)):
++        if loc.count():
++            return loc.first
++    raise LookupError(f"'{text}' not found on {page.url}")
++
++
++def _go(page, text: str) -> None:
++    _click(_by_text(page, text), text)
++    page.wait_for_load_state("networkidle")
++
++
++# ---- portal steps -------------------------------------------------------------------------------
++
++def login(page, user: str, password: str) -> None:
++    page.goto(LOGIN_URL)
++    page.locator("input[type=password]").first.wait_for(timeout=30000)
++    page.locator("input:not([type=password]):not([type=hidden]):not([type=checkbox])").first.fill(user)
++    page.locator("input[type=password]").first.fill(password)
++    _click(_by_text(page, "Login"), "Login")
++    page.get_by_text(re.compile("Vendor View", re.I)).first.wait_for(timeout=45000)
++
++
++def _table_rows(page) -> list[dict]:
++    """Rows of the visible data table as {header: cell text}."""
++    table = page.locator("table:visible").filter(has=page.locator("th")).first
++    headers = [h.strip() for h in table.locator("th").all_inner_texts()]
++    rows = []
++    for tr in table.locator("tbody tr").all():
++        cells = [c.strip() for c in tr.locator("td").all_inner_texts()]
++        if cells and any(cells):
++            rows.append({"_row": tr, **{headers[i] if i < len(headers) else f"col{i}": v for i, v in enumerate(cells)}})
++    return rows
++
++
++def read_notices(page) -> list[dict]:
++    _go(page, "Notices")
++    try:
++        _go(page, "Current Notices")
++    except LookupError:
++        pass
++    out = []
++    for r in _table_rows(page):
++        name = r.get("Participant", "")
++        if not name:
++            continue
++        out.append({"participant": name, "compass_id": r.get("Compass ID", ""), "service": r.get("Current Service", ""),
++                    "action_detail": r.get("Action Detail", ""), "effective": r.get("Effective", "")})
++    return out
++
++
++def request_service_authorization(page, last_name: str, start: dt.date, end: dt.date) -> int:
++    """Queue Service Authorization reports for participants with this last name. Returns how many."""
++    _go(page, "Reports")
++    _go(page, "Service Reports")
++    inputs = [i for i in page.locator("input[type=text]:visible, input[type=search]:visible, input:not([type]):visible").all()]
++    dates = [i for i in inputs if re.match(r"\d{2}/\d{2}/\d{4}", i.input_value() or "")]
++    search = next((i for i in inputs if i not in dates), None)
++    if search is None:
++        raise LookupError("participant search box not found")
++    search.fill(last_name)
++    if len(dates) >= 2:
++        dates[0].fill(start.strftime("%m/%d/%Y"))
++        dates[1].fill(end.strftime("%m/%d/%Y"))
++    cost = page.get_by_label(re.compile("Include Cost", re.I))
++    if cost.count() and not cost.first.is_checked():
++        cost.first.check()
++    _go(page, "Search")
++
++    queued = 0
++    for r in _table_rows(page):
++        if last_name.lower() not in r.get("Participant", "").lower():
++            continue
++        boxes = r["_row"].locator("input[type=checkbox]")
++        if boxes.count():
++            boxes.last.check()                 # last column = "Service Authorization"
++            queued += 1
++    if queued:
++        _go(page, "Generate Reports")
++    return queued
++
++
++def download_completed(page, context, want: int, seen: set) -> list[tuple[str, bytes]]:
++    """Wait for queued reports on Report Downloads and fetch each completed PDF once."""
++    _go(page, "Report Downloads")
++    got: list[tuple[str, bytes]] = []
++    deadline = time.time() + REPORT_WAIT_SECONDS
++    while time.time() < deadline and len(got) < want:
++        for r in _table_rows(page):
++            info = r.get("Additional Information", "") or r.get("Report Name", "")
++            key = f"{r.get('Submitted', '')}|{info}"
++            if key in seen or "complete" not in r.get("Status", "").lower():
++                continue
++            button = r["_row"].get_by_role("button", name=re.compile("download", re.I))
++            if not button.count() or not button.first.is_enabled():
++                continue
++            seen.add(key)
++            got.append((info or "report", _fetch(page, context, button.first)))
++        if len(got) < want:
++            time.sleep(5)
++            page.reload()
++            page.wait_for_load_state("networkidle")
++    return got
++
++
++def _fetch(page, context, button) -> bytes:
++    """Compass either downloads the PDF or opens it in a new tab; handle both."""
++    try:
++        with page.expect_download(timeout=15000) as dl:
++            _click(button, "Download")
++        return open(dl.value.path(), "rb").read()
++    except Exception:  # noqa: BLE001 - opened in a tab instead
++        tab = context.pages[-1]
++        tab.wait_for_load_state()
++        body = context.request.get(tab.url).body()
++        tab.close()
++        return body
++
++
++# ---- software API ---------------------------------------------------------------------------------
++
++def _upload(cfg: dict, name: str, data: bytes, kind: str) -> dict:
++    import requests
++    base = (cfg.get("SOFTWARE_API_URL") or os.environ.get("SOFTWARE_API_URL", "")).rstrip("/")
++    key = cfg.get("SOFTWARE_API_KEY") or os.environ.get("SOFTWARE_API_KEY", "")
++    if not base:
++        log.info("[compass] STAGED upload %s (%d bytes) — no software API configured", kind, len(data))
++        return {"staged": True}
++    filename = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:80] + ".pdf"
++    r = requests.post(f"{base}/files", headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
++                      files={"file": (filename, data, "application/pdf")}, data={"kind": kind, "agent": AGENT_CODE}, timeout=60)
++    r.raise_for_status()
++    return r.json()
++
++
++def _daaa_last_names(cfg: dict) -> list[str]:
++    from agents.datasource import load_table
++    names = []
++    for c in load_table("clients", cfg):
++        if "daaa" in (c.get("program") or "").lower():
++            parts = (c.get("client_name") or "").split()
++            if len(parts) >= 2:
++                names.append(" ".join(parts[1:]))
++    return sorted(set(names))[:MAX_REPORTS_PER_RUN]
++
++
++def _first_last(participant: str) -> str:
++    """Compass shows 'LAST, FIRST' — the software matches 'First Last'."""
++    if "," in participant:
++        last, first = [p.strip() for p in participant.split(",", 1)]
++        return f"{first} {last}".title()
++    return participant.title()
++
++
++# ---- entry points -------------------------------------------------------------------------------
++
++def sync_compass(cfg: dict, slack_post=None, last_names: list[str] | None = None, headless: bool = True) -> dict:
++    user, password = cfg.get("COMPASS_USER"), cfg.get("COMPASS_PASS")
++    if not (user and password):
++        log.warning("[compass] COMPASS_USER / COMPASS_PASS not set in secrets; skipping.")
++        return {"skipped": "no credentials"}
++
++    from playwright.sync_api import sync_playwright
++    from agents.writeback import write_record
++
++    today = dt.date.today()
++    start, end = today.replace(day=1) - dt.timedelta(days=31), today + dt.timedelta(days=120)
++    targets = last_names if last_names is not None else _daaa_last_names(cfg)
++    summary = {"notices": 0, "queued": 0, "downloaded": 0, "uploaded": 0, "unmatched": 0, "errors": 0}
++
++    with sync_playwright() as p:
++        browser = p.chromium.launch(headless=headless)
++        context = browser.new_context(accept_downloads=True)
++        page = context.new_page()
++        try:
++            login(page, user, password)
++
++            for n in read_notices(page):
++                write_record("compass_notices", _first_last(n["participant"]), {k: v for k, v in n.items() if k != "participant"},
++                             cfg, agent=AGENT_CODE)
++                summary["notices"] += 1
++
++            for name in targets:
++                try:
++                    summary["queued"] += request_service_authorization(page, name, start, end)
++                except Exception as e:  # noqa: BLE001 - one participant must not stop the run
++                    summary["errors"] += 1
++                    log.warning("[compass] report request failed (%s)", type(e).__name__)
++
++            if summary["queued"]:
++                for label, pdf in download_completed(page, context, summary["queued"], set()):
++                    summary["downloaded"] += 1
++                    try:
++                        res = _upload(cfg, label, pdf, "service_authorization")
++                        summary["uploaded"] += 1
++                        summary["unmatched"] += 1 if res.get("problem") else 0
++                    except Exception as e:  # noqa: BLE001
++                        summary["errors"] += 1
++                        log.warning("[compass] upload failed (%s)", type(e).__name__)
++        finally:
++            browser.close()
++
++    log.info("[compass] done: %s", summary)
++    if slack_post:   # counts only — no names (PHI) in Slack
++        slack_post(cfg, f"DAAA Compass sync: {summary['notices']} notice(s), {summary['uploaded']} authorization(s) "
++                        f"saved, {summary['unmatched']} need a client match, {summary['errors']} error(s).")
++    return summary
++
++
++def discover(cfg: dict) -> dict:
++    """One-time calibration: log in, open each read-only tab, save a screenshot + the names of the
++    buttons/inputs to a root-only folder. Contains PHI — delete the folder after calibration."""
++    from playwright.sync_api import sync_playwright
++    os.makedirs(DISCOVER_DIR, mode=0o700, exist_ok=True)
++    out = {}
++    with sync_playwright() as p:
++        browser = p.chromium.launch(headless=True)
++        page = browser.new_context().new_page()
++        try:
++            login(page, cfg["COMPASS_USER"], cfg["COMPASS_PASS"])
++            for step in (["Notices"], ["Reports", "Service Reports"], ["Report Downloads"]):
++                for t in step:
++                    _go(page, t)
++                tag = "_".join(step).replace(" ", "")
++                page.screenshot(path=os.path.join(DISCOVER_DIR, f"{tag}.png"), full_page=True)
++                out[tag] = {
++                    "buttons": page.get_by_role("button").all_inner_texts()[:40],
++                    "tabs": page.get_by_role("tab").all_inner_texts()[:20],
++                    "inputs": [f"{i.get_attribute('type')}:{i.get_attribute('placeholder') or i.get_attribute('aria-label') or ''}"
++                               for i in page.locator("input:visible").all()][:30],
++                }
++        finally:
++            browser.close()
++    log.info("[compass] discover saved to %s: %s", DISCOVER_DIR, out)
++    return out
+diff --git a/agents/credential_monitor.py b/agents/credential_monitor.py
+index c7b6cc7..d74fb4d 100644
+--- a/agents/credential_monitor.py
++++ b/agents/credential_monitor.py
+@@ -34,8 +34,12 @@ import datetime as dt
+ WARN_DAYS_DEFAULT = 30  # how soon counts as "expiring soon"
+ 
+ 
+-def load_credential_roster(path: str = "/opt/sshc/data/credentials_sample.csv") -> list[dict]:
++def load_credential_roster(path: str | None = None, cfg: dict | None = None) -> list[dict]:
+     """Load the credential/onboarding roster. Returns a list of raw row dicts."""
++    # No explicit file -> read the SSHC software API (sample CSV fallback), like every other agent.
++    if path is None:
++        from agents.datasource import load_table
++        return load_table("credentials", cfg or {})
+     roster: list[dict] = []
+     if not os.path.exists(path):
+         return roster
+diff --git a/agents/onhold_monitor.py b/agents/onhold_monitor.py
+index a67cee6..6deab48 100644
+--- a/agents/onhold_monitor.py
++++ b/agents/onhold_monitor.py
+@@ -38,7 +38,11 @@ WARN_DAYS_DEFAULT = 14    # on hold this long -> follow up
+ URGENT_DAYS_DEFAULT = 30  # on hold this long -> stuck, escalate
+ 
+ 
+-def load_onhold_roster(path: str = "/opt/sshc/data/onhold_sample.csv") -> list[dict]:
++def load_onhold_roster(path: str | None = None, cfg: dict | None = None) -> list[dict]:
++    # No explicit file -> read the SSHC software API (sample CSV fallback), like every other agent.
++    if path is None:
++        from agents.datasource import load_table
++        return load_table("onhold", cfg or {})
+     roster: list[dict] = []
+     if not os.path.exists(path):
+         return roster
+diff --git a/agents/reassessment_monitor.py b/agents/reassessment_monitor.py
+index 2306ba1..9a1c262 100644
+--- a/agents/reassessment_monitor.py
++++ b/agents/reassessment_monitor.py
+@@ -34,7 +34,11 @@ WARN_DAYS_DEFAULT = 30   # due within this window -> schedule now
+ REASSESS_MONTHS = 6      # reassessment cadence
+ 
+ 
+-def load_reassessment_roster(path: str = "/opt/sshc/data/reassessments_sample.csv") -> list[dict]:
++def load_reassessment_roster(path: str | None = None, cfg: dict | None = None) -> list[dict]:
++    # No explicit file -> read the SSHC software API (sample CSV fallback), like every other agent.
++    if path is None:
++        from agents.datasource import load_table
++        return load_table("reassessments", cfg or {})
+     roster: list[dict] = []
+     if not os.path.exists(path):
+         return roster
+diff --git a/agents/worklist.py b/agents/worklist.py
+index 2796cca..ed4922b 100644
+--- a/agents/worklist.py
++++ b/agents/worklist.py
+@@ -56,7 +56,7 @@ def build_worklist(cfg: dict, today: dt.date | None = None) -> dict:
+ 
+     # --- CP-09 credentials ---
+     def _cred():
+-        return credential_monitor.run_credential_sweep(credential_monitor.load_credential_roster())
++        return credential_monitor.run_credential_sweep(credential_monitor.load_credential_roster(cfg=cfg))
+     s = _safe(_cred, "credentials")
+     if s:
+         items = ([{"sev": "URGENT", "who": r["caregiver"], "what": "credential EXPIRED"} for r in s.get("results", []) if r["overall_status"] == "URGENT"]
+@@ -66,7 +66,7 @@ def build_worklist(cfg: dict, today: dt.date | None = None) -> dict:
+ 
+     # --- EN-07 authorizations ---
+     def _auth():
+-        return auth_units_monitor.run_auth_sweep(auth_units_monitor.load_auth_roster())
++        return auth_units_monitor.run_auth_sweep(auth_units_monitor.load_auth_roster(cfg=cfg))
+     s = _safe(_auth, "auth")
+     if s:
+         items = ([{"sev": "URGENT", "who": r["client"], "what": "PA expired / units exhausted"} for r in s.get("urgent_list", [])]
+@@ -76,7 +76,7 @@ def build_worklist(cfg: dict, today: dt.date | None = None) -> dict:
+ 
+     # --- DH-15 reassessments ---
+     def _reassess():
+-        return reassessment_monitor.run_reassessment_sweep(reassessment_monitor.load_reassessment_roster())
++        return reassessment_monitor.run_reassessment_sweep(reassessment_monitor.load_reassessment_roster(cfg=cfg))
+     s = _safe(_reassess, "reassess")
+     if s:
+         items = ([{"sev": "URGENT", "who": r["client"], "what": "6-mo reassessment OVERDUE"} for r in s.get("urgent_list", [])]
+@@ -86,7 +86,7 @@ def build_worklist(cfg: dict, today: dt.date | None = None) -> dict:
+ 
+     # --- AD-05 on-hold ---
+     def _onhold():
+-        return onhold_monitor.run_onhold_sweep(onhold_monitor.load_onhold_roster())
++        return onhold_monitor.run_onhold_sweep(onhold_monitor.load_onhold_roster(cfg=cfg))
+     s = _safe(_onhold, "onhold")
+     if s:
+         items = ([{"sev": "URGENT", "who": r["client"], "what": "on hold too long — escalate"} for r in s.get("urgent_list", [])]
+diff --git a/agents/writeback.py b/agents/writeback.py
+index 4f5daa6..5df7286 100644
+--- a/agents/writeback.py
++++ b/agents/writeback.py
+@@ -55,7 +55,8 @@ def write_record(table: str, key: str, fields: dict, cfg: dict | None = None,
+     """
+     cfg = cfg or {}
+     base = _api_base(cfg)
+-    payload = {"key": key, **(fields or {})}
++    # Send the agent code too, so the software can show which agent wrote what (omitted when unknown).
++    payload = {"key": key, **({"agent": agent} if agent else {}), **(fields or {})}
+ 
+     if not base:
+         # STAGED: no software API wired yet. Record intent; the Slack post already happened.
+diff --git a/orchestrator.py b/orchestrator.py
+index b70c782..a1456a3 100644
+--- a/orchestrator.py
++++ b/orchestrator.py
+@@ -204,7 +204,7 @@ def run_credential_sweep_chain(cfg: dict) -> dict:
+     from agents.reporting import report_credential_sweep
+ 
+     log.info("[chain] CR-09 credential & onboarding sweep starting...")
+-    roster = load_credential_roster()
++    roster = load_credential_roster(cfg=cfg)
+     sweep = run_credential_sweep(roster)
+     log.info("[chain] sweep done: %d total / %d ok / %d action / %d urgent",
+              sweep["total"], sweep["ok"], sweep["action"], sweep["urgent"])
+@@ -222,7 +222,7 @@ def run_auth_sweep_chain(cfg: dict) -> dict:
+     from agents.reporting import report_auth_sweep
+ 
+     log.info("[chain] EN-07 authorization & units sweep starting...")
+-    roster = load_auth_roster()
++    roster = load_auth_roster(cfg=cfg)
+     sweep = run_auth_sweep(roster)
+     log.info("[chain] sweep done: %d total / %d ok / %d action / %d urgent",
+              sweep["total"], sweep["ok"], sweep["action"], sweep["urgent"])
+@@ -240,7 +240,7 @@ def run_reassessment_sweep_chain(cfg: dict) -> dict:
+     from agents.reporting import report_reassessment_sweep
+ 
+     log.info("[chain] DH-15 6-month reassessment sweep starting...")
+-    roster = load_reassessment_roster()
++    roster = load_reassessment_roster(cfg=cfg)
+     sweep = run_reassessment_sweep(roster)
+     log.info("[chain] sweep done: %d total / %d ok / %d action / %d urgent / %d unknown",
+              sweep["total"], sweep["ok"], sweep["action"], sweep["urgent"], sweep["unknown"])
+@@ -258,7 +258,7 @@ def run_onhold_sweep_chain(cfg: dict) -> dict:
+     from agents.reporting import report_onhold_sweep
+ 
+     log.info("[chain] AD-05 on-hold client sweep starting...")
+-    roster = load_onhold_roster()
++    roster = load_onhold_roster(cfg=cfg)
+     sweep = run_onhold_sweep(roster)
+     log.info("[chain] sweep done: %d on-hold / %d ok / %d action / %d urgent / %d unknown",
+              sweep["total"], sweep["ok"], sweep["action"], sweep["urgent"], sweep["unknown"])
+@@ -731,6 +731,14 @@ def main() -> None:
+         reply = handle_message(text, cfg, slack_post)
+         print(reply)
+         log.info("MissionControl: replied (%d chars) to: %s", len(reply), text[:60])
++    elif mode == "compass":
++        # DAAA Compass: read notices + download Service Authorization PDFs into the software (read-only on the portal)
++        from agents.compass_portal import sync_compass
++        out = sync_compass(cfg, slack_post)
++        log.info("Compass summary: %s", json.dumps(out))
++    elif mode == "compass-discover":
++        from agents.compass_portal import discover
++        discover(cfg)
+     elif mode == "selftest":
+         from agents.selftest import run_selftest_chain
+         out = run_selftest_chain(cfg, slack_post)
+diff --git a/requirements.txt b/requirements.txt
+index 77894c4..93af7f9 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1 +1,2 @@
+ python-docx
++playwright

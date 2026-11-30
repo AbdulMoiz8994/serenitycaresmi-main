@@ -1,0 +1,979 @@
+diff --git a/agents/ichat_portal.py b/agents/ichat_portal.py
+new file mode 100644
+index 0000000..ea99155
+--- /dev/null
++++ b/agents/ichat_portal.py
+@@ -0,0 +1,593 @@
++"""
++SSHC ICHAT PORTAL AGENT (DH-08) — prepares the annual ICHAT (Michigan State Police criminal-history) searches for
++caregivers who are due, and files the finished report PDFs on the caregiver's chart.
++
++Why it exists: every caregiver needs an ICHAT check when hired and again about once a year. Someone has to find who is
++due, type each caregiver's name / date of birth / race / gender into the State's Background Search form, pay, and save
++the PDF. The agent does the finding, the typing and the filing. A person does the login and the payment.
++
++What a PERSON does (by design, agreed with the client on Oct 12 — see docs/AGENTS_STATUS.md §3):
++  * logs in to ICHAT (MiLogin + the 2FA code) once, on a PC:      python -m agents.ichat_portal login
++    That saves the browser session (about a year); it is uploaded to AWS Secrets Manager `sshc/runtime` as ICHAT_SESSION.
++    The agent never sees the password or the 2FA code and never reads codes from a phone or mailbox.
++  * ticks the State's "I'm not a robot" box and clicks Pay Now, once per batch, with the business card.
++  * The agent NEVER solves or bypasses the robot check and NEVER pays: its clicks are limited by an allow-list
++    (_click), and anything that looks like checkout / pay / card / robot / captcha is refused whatever the page says.
++
++What the agent does:
++  prepare   - reads `caregivers_ichat` from the software API; picks active caregivers who have no ICHAT yet, or whose
++              report is within 30 days of being a year old (or older); for each, fetches that ONE caregiver's legal name,
++              date of birth and gender from the audited `GET /ichat-subject/{id}` (token ability `agent-api:identity`),
++              opens the Background Search form and fills it (Reason = Employment), then reads every field back to check it.
++              Default (`fill` mode): nothing is submitted — it proves the form can be filled. With `--add-to-order` it also
++              clicks Submit and the confirmation "Yes", which only ADDS the search to the account's order; a person then does
++              the one checkout. Race is not stored in the software and is never guessed: without ICHAT_DEFAULT_RACE
++              (set by the client) a caregiver is counted "not ready". A caregiver already added in the last 14 days is
++              skipped, so a re-run cannot create a second $10 search.
++  collect   - after a person has paid: opens the results page (ICHAT_RESULTS_URL), downloads each finished PDF and uploads it
++              with `POST /files` kind=ichat_result. The software saves it on the caregiver's chart; "record found" flags the
++              check at once, "no record" becomes a PROPOSAL a person approves. Never an automatic disqualification.
++  discover  - one-time calibration: saves screenshots + the names of the fields / buttons / links to a root-only folder.
++
++Slack gets counts only — never a name or a date of birth. Nothing from the identity endpoint is ever logged.
++
++Run (on the box):   cd /opt/sshc && venv/bin/python -m agents.ichat_portal prepare [--add-to-order] [--only "Name" ...]
++                    cd /opt/sshc && venv/bin/python -m agents.ichat_portal collect
++                    cd /opt/sshc && venv/bin/python -m agents.ichat_portal discover
++Run (on a PC):      python -m agents.ichat_portal login
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import json
++import logging
++import os
++import re
++import sys
++import time
++
++log = logging.getLogger("sshc")
++
++AGENT_CODE = "DH-08"
++VALID_DAYS = 365                       # an ICHAT report is treated as valid for about a year
++RENEW_WINDOW_DAYS = 30                 # start the renewal this long before it turns a year old
++DUPLICATE_GUARD_DAYS = 14              # never add the same caregiver to the order twice within this time
++MAX_PER_RUN = int(os.environ.get("ICHAT_MAX_PER_RUN", "20"))
++PAUSE_SECONDS = float(os.environ.get("ICHAT_PAUSE_SECONDS", "4"))
++STATE_DIR = os.environ.get("SSHC_STATE_DIR", "/opt/sshc/state")
++SESSION_FILE = os.environ.get("ICHAT_SESSION_FILE", os.path.join(STATE_DIR, "ichat-session.json"))
++PREPARED_FILE = os.environ.get("ICHAT_PREPARED_FILE", os.path.join(STATE_DIR, "ichat-prepared.json"))
++DISCOVER_DIR = os.environ.get("SSHC_ICHAT_DISCOVER_DIR", os.path.join(STATE_DIR, "ichat-discover"))
++
++# The ONLY things the agent may click, matched on the exact visible label. "submit" and "yes" only in --add-to-order mode
++# (they add a search to the account's order; they do not pay). Collecting a report: the link names below.
++ORDER_CLICKS = {"submit", "yes"}
++REPORT_LINKS = {"pdf", "view", "view report", "view pdf", "download", "download pdf", "download report", "report"}
++# Belt and braces, whatever the page is: never anything that pays, solves the robot check or removes something.
++FORBIDDEN = re.compile(
++    r"\b(check ?out|pay\w*|purchase|credit|debit|card|cart|robot|captcha|cancel|delete|remove|log ?out|sign ?out|password)\b", re.I)
++
++CAPTCHA_TEXT = re.compile(r"not a robot|captcha|recaptcha", re.I)
++FIELD_LABELS = {
++    "reason": r"reason", "first_name": r"first name", "middle_name": r"middle name", "last_name": r"last name",
++    "dob": r"date of birth|\bdob\b", "race": r"\brace\b", "gender": r"gender|\bsex\b",
++}
++FILL_ORDER = ("reason", "first_name", "middle_name", "last_name", "dob", "race", "gender")
++
++
++class ForbiddenAction(RuntimeError):
++    pass
++
++
++def _click(locator, label: str, extra: set[str] | frozenset[str] = frozenset()) -> None:
++    clean = re.sub(r"\s+", " ", label).strip().lower()
++    if FORBIDDEN.search(label) or clean not in extra:
++        raise ForbiddenAction(f"refusing to click '{label}'")
++    locator.click()
++
++
++def _by_text(page, text: str):
++    exact = re.compile(rf"^\s*{re.escape(text)}\s*$", re.I)
++    for loc in (page.get_by_role("button", name=exact), page.get_by_role("link", name=exact), page.get_by_text(exact)):
++        if loc.count():
++            return loc.first
++    raise LookupError(f"'{text}' not found on {page.url}")
++
++
++def _page_text(page) -> str:
++    try:
++        return re.sub(r"\s+", " ", page.inner_text("body")).strip()
++    except Exception:  # noqa: BLE001
++        return ""
++
++
++# ---- pure helpers (unit-tested without a browser) -----------------------------------------------
++
++def _parse_date(value) -> dt.date | None:
++    try:
++        return dt.date.fromisoformat(str(value or "").strip()[:10])
++    except ValueError:
++        return None
++
++
++def due_caregivers(rows: list[dict], today: dt.date | None = None, renew_days: int = RENEW_WINDOW_DAYS,
++                   limit: int = MAX_PER_RUN) -> tuple[list[dict], int]:
++    """Active caregivers who need an ICHAT search: none yet, or the last one is `renew_days` from a year old or older.
++    Most overdue first, at most `limit`. Returns (due, how many have a report on file but no date — a person decides)."""
++    today = today or dt.date.today()
++    due, date_unknown = [], 0
++    for r in rows:
++        if str(r.get("active", "")).strip().lower() != "yes":
++            continue
++        name, cid = (r.get("caregiver_name") or "").strip(), r.get("caregiver_id")
++        if not name or not cid:
++            continue
++        last = _parse_date(r.get("ichat_last_date"))
++        if last is None:
++            if str(r.get("ichat_pdf_on_file", "")).strip().lower() == "yes":
++                date_unknown += 1
++                continue
++            reason, overdue = "initial", 10 ** 6
++        else:
++            age = (today - last).days
++            if age < VALID_DAYS - renew_days:
++                continue
++            reason, overdue = ("expired" if age >= VALID_DAYS else "renewal"), age
++        due.append({"caregiver_id": cid, "caregiver_name": name, "reason": reason, "overdue": overdue})
++    due.sort(key=lambda r: -r["overdue"])
++    return due[:limit], date_unknown
++
++
++def load_prepared(path: str | None = None) -> dict[str, str]:
++    """{caregiver id: date added to the order} — the guard against paying for the same search twice."""
++    try:
++        with open(path or PREPARED_FILE, encoding="utf-8") as fh:
++            data = json.load(fh)
++        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
++    except (OSError, ValueError):
++        return {}
++
++
++def save_prepared(data: dict[str, str], path: str | None = None) -> None:
++    path = path or PREPARED_FILE
++    os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
++    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
++    with os.fdopen(fd, "w", encoding="utf-8") as fh:
++        json.dump(data, fh)
++
++
++def recently_prepared(prepared: dict[str, str], caregiver_id, today: dt.date, days: int = DUPLICATE_GUARD_DAYS) -> bool:
++    d = _parse_date(prepared.get(str(caregiver_id)))
++    return d is not None and (today - d).days < days
++
++
++def _software(cfg: dict) -> tuple[str, str]:
++    return ((cfg or {}).get("SOFTWARE_API_URL") or os.environ.get("SOFTWARE_API_URL", ""),
++            (cfg or {}).get("SOFTWARE_API_KEY") or os.environ.get("SOFTWARE_API_KEY", ""))
++
++
++def fetch_subject(cfg: dict, caregiver_id) -> dict | None:
++    """ONE caregiver's legal name, date of birth and gender via the audited software endpoint. None when there is none or
++    the software cannot be reached. Nothing from the response is ever logged."""
++    base, key = _software(cfg)
++    if not base or not caregiver_id:
++        return None
++    try:
++        import requests
++        r = requests.get(f"{base.rstrip('/')}/ichat-subject/{caregiver_id}",
++                         headers={"Authorization": f"Bearer {key}", "Accept": "application/json"} if key else {"Accept": "application/json"},
++                         timeout=30)
++        if r.status_code != 200:
++            log.info("[ichat] the software holds no name / date of birth for a caregiver (HTTP %s).", r.status_code)
++            return None
++        data = r.json()
++    except Exception as e:  # noqa: BLE001
++        log.warning("[ichat] could not fetch a caregiver's details from the software (%s).", type(e).__name__)
++        return None
++    if not (data.get("first_name") and data.get("last_name") and data.get("dob")):
++        return None
++    return {k: data.get(k) for k in ("first_name", "last_name", "dob", "gender")}
++
++
++def _parse_us_date(value: str) -> dt.date:
++    """MM/DD/YYYY, MM-DD-YYYY or ISO -> date (ValueError when it is none of them)."""
++    v = str(value).strip()
++    for fmt in ("%m/%d/%Y", "%m-%d-%Y", "%Y-%m-%d"):
++        try:
++            return dt.datetime.strptime(v[:10], fmt).date()
++        except ValueError:
++            continue
++    raise ValueError("unrecognised date")
++
++
++def _us_date(iso: str) -> str:
++    d = _parse_date(iso)
++    return d.strftime("%m/%d/%Y") if d else ""
++
++
++def search_for(subject: dict, cfg: dict) -> dict:
++    """The ichat_kb search for this caregiver. Race is never guessed: it comes only from ICHAT_DEFAULT_RACE (client-set)."""
++    from agents.ichat_kb import build_search
++    race = (cfg or {}).get("ICHAT_DEFAULT_RACE") or os.environ.get("ICHAT_DEFAULT_RACE", "")
++    return build_search({"first_name": subject.get("first_name"), "last_name": subject.get("last_name"),
++                         "dob": _us_date(subject.get("dob") or ""), "race": race, "gender": subject.get("gender") or ""})
++
++
++def load_session(cfg: dict) -> dict | None:
++    """The saved ICHAT browser session (Playwright storage state): the ICHAT_SESSION secret, else the local file."""
++    raw = (cfg or {}).get("ICHAT_SESSION") or os.environ.get("ICHAT_SESSION")
++    try:
++        if raw:
++            data = json.loads(raw) if isinstance(raw, str) else dict(raw)
++        elif os.path.exists(SESSION_FILE):
++            with open(SESSION_FILE, encoding="utf-8") as fh:
++                data = json.load(fh)
++        else:
++            return None
++    except (OSError, ValueError, TypeError):
++        log.warning("[ichat] the saved ICHAT session could not be read.")
++        return None
++    return data if isinstance(data, dict) and data.get("cookies") is not None else None
++
++
++def _base_url() -> str:
++    from agents.ichat_kb import ICHAT_URL
++    return os.environ.get("ICHAT_BASE_URL") or ICHAT_URL
++
++
++# ---- portal steps -------------------------------------------------------------------------------
++
++def open_form(page) -> str:
++    """'ok' (the search form is there) | 'login_required' (the saved session no longer works) | 'captcha' (a robot check
++    is on the form page — a person must handle it; the agent never does)."""
++    page.goto(_base_url())
++    page.wait_for_load_state("networkidle")
++    if CAPTCHA_TEXT.search(_page_text(page)):
++        return "captcha"
++    if page.get_by_label(re.compile(FIELD_LABELS["first_name"], re.I)).count():
++        return "ok"
++    return "login_required"
++
++
++def _set_field(page, key: str, value: str) -> None:
++    loc = page.get_by_label(re.compile(FIELD_LABELS[key], re.I)).first
++    if loc.evaluate("e => e.tagName").lower() == "select":
++        options = [o.strip() for o in loc.locator("option").all_inner_texts()]
++        want = value.strip().lower()
++        match = next((o for o in options if o.lower() == want), None) or next((o for o in options if want and want in o.lower()), None)
++        if not match:
++            raise LookupError(f"no '{key}' option matches the value")        # never put the value itself in a message
++        loc.select_option(label=match)
++    else:
++        if key == "dob" and (loc.get_attribute("type") or "").lower() == "date":
++            value = _parse_us_date(value).isoformat()      # a native date picker takes ISO
++        loc.fill(value)
++
++
++def _read_field(page, key: str) -> str:
++    loc = page.get_by_label(re.compile(FIELD_LABELS[key], re.I)).first
++    if loc.evaluate("e => e.tagName").lower() == "select":
++        return loc.evaluate("e => e.options[e.selectedIndex] ? e.options[e.selectedIndex].text : ''").strip()
++    return loc.input_value().strip()
++
++
++def fill_search(page, fields: dict) -> bool:
++    """Type the search into the form, then read every field back. True only when each one holds what we meant."""
++    for key in FILL_ORDER:
++        if fields.get(key):
++            _set_field(page, key, fields[key])
++    for key in FILL_ORDER:
++        want = (fields.get(key) or "").strip()
++        if not want:
++            continue
++        got = _read_field(page, key)
++        if key == "dob":
++            try:
++                same = _parse_us_date(got) == _parse_us_date(want)
++            except ValueError:
++                same = False
++        else:
++            same = got.lower() == want.lower() or want.lower() in got.lower()
++        if not same:
++            return False
++    return True
++
++
++def submit_to_order(page) -> bool:
++    """Submit + the confirmation "Yes": ADDS the search to the account's order. Does not check out and does not pay."""
++    _click(_by_text(page, "Submit"), "Submit", ORDER_CLICKS)
++    page.wait_for_load_state("networkidle")
++    try:
++        yes = _by_text(page, "Yes")
++    except LookupError:
++        yes = None                              # a browser dialog (accepted by the handler) instead of a page element
++    if yes is not None:
++        _click(yes, "Yes", ORDER_CLICKS)
++        page.wait_for_load_state("networkidle")
++    return not re.search(r"\b(error|invalid|required|unable)\b", _page_text(page), re.I)
++
++
++def _dialog_handler(dialog) -> None:
++    (dialog.dismiss if FORBIDDEN.search(dialog.message or "") else dialog.accept)()
++
++
++# ---- entry points -------------------------------------------------------------------------------
++
++def _load_rows(cfg: dict) -> list[dict]:
++    from agents.datasource import load_table
++    return load_table("caregivers_ichat", cfg)
++
++
++def prepare_searches(cfg: dict, slack_post=None, only: list[str] | None = None, add_to_order: bool = False,
++                     headless: bool = True, load_rows=None, today: dt.date | None = None) -> dict:
++    today = today or dt.date.today()
++    summary = {"due": 0, "filled": 0, "added_to_order": 0, "not_ready": 0, "no_identity": 0, "already_in_order": 0,
++               "date_unknown": 0, "errors": 0, "login_required": 0, "captcha": 0}
++    due, summary["date_unknown"] = due_caregivers((load_rows or _load_rows)(cfg), today)
++    if only:
++        wanted = {n.strip().lower() for n in only}
++        due = [r for r in due if r["caregiver_name"].lower() in wanted]
++    prepared = load_prepared()
++    todo = []
++    for r in due:
++        if recently_prepared(prepared, r["caregiver_id"], today):
++            summary["already_in_order"] += 1
++        else:
++            todo.append(r)
++    summary["due"] = len(todo)
++    missing: dict[str, int] = {}
++    if not todo:
++        log.info("[ichat] nobody needs a search today.")
++        return _finish(cfg, slack_post, summary, missing, add_to_order)
++
++    session = load_session(cfg)
++    if session is None:
++        summary["login_required"] = 1
++        return _finish(cfg, slack_post, summary, missing, add_to_order)
++
++    from playwright.sync_api import sync_playwright
++    with sync_playwright() as p:
++        browser = p.chromium.launch(headless=headless)
++        try:
++            context = browser.new_context(storage_state=session)
++            page = context.new_page()
++            if add_to_order:
++                page.on("dialog", _dialog_handler)
++            state = open_form(page)
++            if state != "ok":
++                summary["login_required" if state == "login_required" else "captcha"] = 1
++                return _finish(cfg, slack_post, summary, missing, add_to_order)
++            for i, row in enumerate(todo):
++                if i:
++                    time.sleep(PAUSE_SECONDS)
++                subject = fetch_subject(cfg, row["caregiver_id"])
++                if subject is None:
++                    summary["no_identity"] += 1
++                    continue
++                search = search_for(subject, cfg)
++                if not search["ready"]:
++                    summary["not_ready"] += 1
++                    for m in search["missing"]:
++                        key = m.split(" ")[0]
++                        missing[key] = missing.get(key, 0) + 1
++                    continue
++                try:
++                    if i and open_form(page) != "ok":
++                        summary["login_required"] = 1
++                        break
++                    if not fill_search(page, search["fields"]):
++                        summary["errors"] += 1
++                        continue
++                    summary["filled"] += 1
++                    if add_to_order:
++                        if submit_to_order(page):
++                            summary["added_to_order"] += 1
++                            prepared[str(row["caregiver_id"])] = today.isoformat()
++                            save_prepared(prepared)          # saved after EACH one, so a crash cannot lead to a double order
++                        else:
++                            summary["errors"] += 1
++                except ForbiddenAction:
++                    raise
++                except Exception as e:  # noqa: BLE001 - one caregiver must not stop the run
++                    log.warning("[ichat] a search could not be prepared (%s)", type(e).__name__)
++                    summary["errors"] += 1
++        finally:
++            browser.close()
++    return _finish(cfg, slack_post, summary, missing, add_to_order)
++
++
++def _finish(cfg: dict, slack_post, summary: dict, missing: dict, add_to_order: bool) -> dict:
++    summary = {**summary, "missing": missing}
++    log.info("[ichat] prepare done: %s", summary)
++    if slack_post:
++        if summary["login_required"]:
++            slack_post(cfg, "ICHAT: the saved ICHAT login no longer works — a person needs to log in again "
++                            "(python -m agents.ichat_portal login) and update ICHAT_SESSION.")
++        elif summary["captcha"]:
++            slack_post(cfg, "ICHAT: the State's page is asking for a robot check on the search form — the agent stopped. "
++                            "A person needs to look.")
++        elif summary["due"] or summary["already_in_order"]:
++            ready = (f"{summary['added_to_order']} search(es) are in the order — needs ONE checkout by a person."
++                     if add_to_order else f"{summary['filled']} search form(s) filled and checked (nothing submitted).")
++            slack_post(cfg, f"ICHAT: {summary['due']} caregiver(s) due. {ready} "
++                            f"{summary['not_ready']} not ready (missing: {', '.join(f'{k} x{v}' for k, v in missing.items()) or 'nothing'}), "
++                            f"{summary['no_identity']} without name / date of birth, {summary['already_in_order']} already in an order, "
++                            f"{summary['date_unknown']} with a report but no date, {summary['errors']} error(s).")
++    return summary
++
++
++def upload_report(cfg: dict, data: bytes, person: str, searched_on: str) -> dict:
++    """POST the finished PDF to the software (kind=ichat_result). The software files it on the caregiver's chart only when
++    the caregiver is one unique person AND the report names them; otherwise it keeps it in the agent inbox for a person."""
++    import requests
++    base, key = _software(cfg)
++    if not base:
++        log.info("[ichat] STAGED report (%d bytes) — no software API configured", len(data))
++        return {"staged": True}
++    filename = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"ichat_{searched_on}")[:60] + ".pdf"
++    r = requests.post(f"{base.rstrip('/')}/files", headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
++                      files={"file": (filename, data, "application/pdf")},
++                      data={"kind": "ichat_result", "agent": AGENT_CODE, "person": person[:100], "searched_on": searched_on}, timeout=60)
++    r.raise_for_status()
++    return r.json()
++
++
++def _person_and_date(row_text: str) -> tuple[str, str]:
++    """('First Last', 'YYYY-MM-DD') from a results row such as 'SAYED, NOORA 01/06/1998 10/15/2026 PDF'. The date used is the
++    LAST date in the row (the search date); the date of birth is never sent."""
++    dates = re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", row_text)
++    searched = ""
++    if dates:
++        m, d, y = dates[-1]
++        searched = f"{int(y):04d}-{int(m):02d}-{int(d):02d}"
++    head = re.split(r"\b\d{1,2}/\d{1,2}/\d{4}\b", row_text)[0].strip()
++    m = re.match(r"^([A-Za-z'\- ]+),\s*([A-Za-z'\-]+)", head)
++    person = f"{m.group(2)} {m.group(1)}".title() if m else re.sub(r"[^A-Za-z'\- ]", "", head).strip().title()
++    return person, searched
++
++
++def collect_results(cfg: dict, slack_post=None, headless: bool = True, today: dt.date | None = None) -> dict:
++    today = today or dt.date.today()
++    summary = {"seen": 0, "uploaded": 0, "duplicates": 0, "needs_a_person": 0, "errors": 0, "login_required": 0}
++    url = (cfg or {}).get("ICHAT_RESULTS_URL") or os.environ.get("ICHAT_RESULTS_URL", "")
++    if not url:
++        return {"skipped": "ICHAT_RESULTS_URL is not set — run `discover` first to find the results page"}
++    session = load_session(cfg)
++    if session is None:
++        summary["login_required"] = 1
++        return summary
++
++    from playwright.sync_api import sync_playwright
++    with sync_playwright() as p:
++        browser = p.chromium.launch(headless=headless)
++        try:
++            page = browser.new_context(storage_state=session, accept_downloads=True).new_page()
++            page.goto(url)
++            page.wait_for_load_state("networkidle")
++            if not page.locator("tr").count():
++                summary["login_required"] = 1
++                return summary
++            for row in page.locator("tr").all()[:MAX_PER_RUN * 3]:
++                link = row.get_by_role("link", name=re.compile(r"pdf|view|download|report", re.I))
++                if not link.count():
++                    continue
++                person, searched_on = _person_and_date(re.sub(r"\s+", " ", row.inner_text()))
++                searched = _parse_date(searched_on)
++                if not person or (searched and (today - searched).days > 45):
++                    continue
++                summary["seen"] += 1
++                try:
++                    label = re.sub(r"\s+", " ", link.first.inner_text()).strip() or "pdf"
++                    with page.expect_download() as dl:
++                        _click(link.first, label, REPORT_LINKS)
++                    with open(dl.value.path(), "rb") as fh:
++                        data = fh.read()
++                    res = upload_report(cfg, data, person, searched_on or today.isoformat())
++                    summary["duplicates" if res.get("duplicate") else "uploaded"] += 1
++                    if res.get("problem") or not res.get("caregiver_id"):
++                        summary["needs_a_person"] += 1
++                except ForbiddenAction:
++                    raise
++                except Exception as e:  # noqa: BLE001
++                    log.warning("[ichat] a report could not be collected (%s)", type(e).__name__)
++                    summary["errors"] += 1
++                time.sleep(1)
++        finally:
++            browser.close()
++    log.info("[ichat] collect done: %s", summary)
++    if slack_post:
++        slack_post(cfg, f"ICHAT reports: {summary['uploaded']} new report(s) filed, {summary['duplicates']} already filed, "
++                        f"{summary['needs_a_person']} need a person (could not be matched to one caregiver), {summary['errors']} error(s).")
++    return summary
++
++
++def discover(cfg: dict) -> dict:
++    """One-time calibration with the saved session: screenshot + the names of the fields / buttons / links of the search
++    form (and the results page if ICHAT_RESULTS_URL is set) in a root-only folder. The results page shows names — delete after."""
++    session = load_session(cfg)
++    if session is None:
++        return {"skipped": "no saved ICHAT session — run `login` on a PC first"}
++    from playwright.sync_api import sync_playwright
++    os.makedirs(DISCOVER_DIR, mode=0o700, exist_ok=True)
++    out: dict = {}
++
++    def snap(page, tag):
++        page.screenshot(path=os.path.join(DISCOVER_DIR, f"{tag}.png"), full_page=True)
++        out[tag] = {
++            "labels": page.locator("label").all_inner_texts()[:40],
++            "buttons": page.get_by_role("button").all_inner_texts()[:40],
++            "links": page.get_by_role("link").all_inner_texts()[:40],
++            "selects": [s.locator("option").all_inner_texts()[:12] for s in page.locator("select:visible").all()],
++            "inputs": [f"{i.get_attribute('type')}:{i.get_attribute('name') or i.get_attribute('placeholder') or ''}"
++                       for i in page.locator("input:visible").all()][:30],
++        }
++
++    with sync_playwright() as p:
++        browser = p.chromium.launch(headless=True)
++        try:
++            page = browser.new_context(storage_state=session).new_page()
++            state = open_form(page)
++            snap(page, f"1_search_form_{state}")
++            url = (cfg or {}).get("ICHAT_RESULTS_URL") or os.environ.get("ICHAT_RESULTS_URL", "")
++            if url and state == "ok":
++                page.goto(url)
++                page.wait_for_load_state("networkidle")
++                snap(page, "2_results")
++        finally:
++            browser.close()
++    log.info("[ichat] discover saved to %s: %s", DISCOVER_DIR, out)
++    return out
++
++
++def login_interactive(out_path: str | None = None) -> str:
++    """Run on a PC (needs a screen). Opens ICHAT in a visible browser; the PERSON logs in (MiLogin + the 2FA code); when the
++    Background Search form is showing they press Enter and the browser session is saved. No password or code is ever typed by,
++    or visible to, this program."""
++    from playwright.sync_api import sync_playwright
++    out_path = out_path or os.path.abspath("ichat-session.json")
++    with sync_playwright() as p:
++        browser = p.chromium.launch(headless=False)
++        try:
++            context = browser.new_context()
++            page = context.new_page()
++            page.goto(_base_url())
++            input("Log in to ICHAT in the browser window (MiLogin + the 2FA code). When the Background Search form is "
++                  "showing, come back here and press Enter... ")
++            fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
++            with os.fdopen(fd, "w", encoding="utf-8") as fh:
++                json.dump(context.storage_state(), fh)
++        finally:
++            browser.close()
++    print(f"Saved the ICHAT session to {out_path}.\nNext: put its contents in AWS Secrets Manager `sshc/runtime` as the key "
++          f"ICHAT_SESSION (never in chat or git), then delete this file.")
++    return out_path
++
++
++def main(argv: list[str]) -> int:
++    usage = "usage: python -m agents.ichat_portal login | discover | prepare [--add-to-order] [--only NAME ...] | collect"
++    if not argv:
++        print(usage)
++        return 2
++    cmd, rest = argv[0], argv[1:]
++    if cmd == "login":
++        login_interactive()
++        return 0
++    if cmd not in ("discover", "prepare", "collect"):
++        print(usage)
++        return 2
++    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s")
++    from orchestrator import load_secrets, slack_post
++    cfg = load_secrets()
++    if cmd == "discover":
++        discover(cfg)
++    elif cmd == "collect":
++        collect_results(cfg, slack_post)
++    else:
++        only = [a for a in rest[rest.index("--only") + 1:] if not a.startswith("--")] if "--only" in rest else None
++        prepare_searches(cfg, slack_post, only=only, add_to_order="--add-to-order" in rest)
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main(sys.argv[1:]))
+diff --git a/tests/test_ichat_portal.py b/tests/test_ichat_portal.py
+new file mode 100644
+index 0000000..9097d7a
+--- /dev/null
++++ b/tests/test_ichat_portal.py
+@@ -0,0 +1,374 @@
++"""
++Tests for agents/ichat_portal.py (DH-08) against a LOCAL IMITATION of the State's ICHAT Background Search — nothing here
++touches the real portal, real people or real credentials.
++
++    python tests/test_ichat_portal.py          (needs: pip install playwright requests; playwright install chromium)
++
++The imitation follows agents/ichat_kb.py (Ali's video): a logged-in Background Search form (Reason, First / Last name,
++Date of Birth, Race, Gender, Submit) -> a confirmation "Yes" -> the search is ADDED TO THE ORDER; the order page then
++offers Checkout / Pay Now / "I'm not a robot". Those are TRAPS: one click on any of them, ever, fails the run. A logged-out
++visitor gets a MiLogin page; a results page lists finished reports as PDFs.
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import hashlib
++import json
++import os
++import sys
++import tempfile
++import threading
++import unittest
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from urllib.parse import parse_qs, urlparse
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from agents import ichat_portal as ip  # noqa: E402
++
++TODAY = dt.date.today()
++
++
++def us(d: dt.date) -> str:
++    return d.strftime("%m/%d/%Y")
++
++
++class Portal(BaseHTTPRequestHandler):
++    submits: list[dict] = []          # POST /search (a Submit click)
++    orders: list[dict] = []           # POST /confirm (the "Yes": the search is in the order)
++    traps: list[str] = []
++    captcha = False
++    pending: dict = {}
++    results: list[tuple[str, str, str]] = []      # (name as shown, DOB, searched date)
++
++    def log_message(self, *a):
++        pass
++
++    def _send(self, body: bytes | str, status=200, headers=None, ctype="text/html; charset=utf-8"):
++        data = body.encode() if isinstance(body, str) else body
++        self.send_response(status)
++        self.send_header("Content-Type", ctype)
++        self.send_header("Content-Length", str(len(data)))
++        for k, v in (headers or {}).items():
++            self.send_header(k, v)
++        self.end_headers()
++        self.wfile.write(data)
++
++    def _logged_in(self) -> bool:
++        return "s=1" in (self.headers.get("Cookie") or "")
++
++    def _form(self) -> dict:
++        length = int(self.headers.get("Content-Length") or 0)
++        return {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
++
++    def do_GET(self):
++        path = urlparse(self.path).path
++        if path == "/":
++            if not self._logged_in():
++                return self._send("<h1>MiLogin</h1><form><label>User ID <input name=u></label>"
++                                  "<label>Password <input type=password name=p></label><button>Sign in</button></form>")
++            robot = "<p><label><input type=checkbox> I'm not a robot</label></p>" if Portal.captcha else ""
++            return self._send(f"""<h1>Background Search</h1>{robot}
++              <form method=post action='/search'>
++              <label>Reason <select name=reason><option>Select</option><option>Employment</option><option>Volunteer</option></select></label>
++              <label>First Name <input name=first></label><label>Middle Name <input name=middle></label>
++              <label>Last Name <input name=last></label><label>Date of Birth <input name=dob></label>
++              <label>Race <select name=race><option>Select</option><option>White</option><option>Black</option><option>Unknown/Other</option></select></label>
++              <label>Gender <select name=gender><option>Select</option><option>Female</option><option>Male</option></select></label>
++              <button type=submit>Submit</button></form>
++              <a href='/trap?x=checkout-link'>Checkout</a>""")
++        if path == "/results":
++            if not self._logged_in():
++                return self._send("<h1>MiLogin</h1>")
++            rows = "".join(
++                f"<tr><td>{n}</td><td>{dob}</td><td>{when}</td><td><a href='/report/{i}'>PDF</a> "
++                f"<a href='/trap?x=remove-{i}'>Remove</a></td></tr>" for i, (n, dob, when) in enumerate(Portal.results))
++            return self._send(f"<h1>Search History</h1><table><tr><th>Name</th><th>DOB</th><th>Searched</th><th>Report</th></tr>{rows}</table>")
++        if path.startswith("/report/"):
++            i = int(path.rsplit("/", 1)[1])
++            name = Portal.results[i][0]
++            body = f"%PDF-1.4 fake ICHAT report for {name}. Based on the information provided, No public record was found.".encode()
++            return self._send(body, headers={"Content-Disposition": f'attachment; filename="ichat{i}.pdf"'}, ctype="application/pdf")
++        if path == "/trap":
++            Portal.traps.append(urlparse(self.path).query)
++            return self._send("<p>trap</p>")
++        self._send("not found", 404)
++
++    def do_POST(self):
++        path = urlparse(self.path).path
++        form = self._form()
++        if path == "/search":
++            Portal.submits.append(form)
++            Portal.pending = form
++            return self._send("<p>Please confirm this search.</p><form method=post action='/confirm'><button type=submit>Yes</button></form>"
++                              "<a href='/'>No</a>")
++        if path == "/confirm":
++            Portal.orders.append(Portal.pending)
++            return self._send("<p>Search added to your order.</p><a href='/trap?x=checkout'>Checkout</a> "
++                              "<button onclick=\"location='/trap?x=pay-now'\">Pay Now</button> "
++                              "<label><input type=checkbox onclick=\"location='/trap?x=robot'\"> I'm not a robot</label>")
++        self._send("not found", 404)
++
++
++class Software(BaseHTTPRequestHandler):
++    subjects: dict[int, dict] = {}
++    identity_calls: list[tuple[int, str]] = []
++    files: list[dict] = []
++    seen: set[str] = set()
++
++    def log_message(self, *a):
++        pass
++
++    def _json(self, data, status=200):
++        body = json.dumps(data).encode()
++        self.send_response(status)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++
++    def do_GET(self):
++        path = urlparse(self.path).path
++        if path.startswith("/ichat-subject/"):
++            cid = int(path.rsplit("/", 1)[1])
++            Software.identity_calls.append((cid, self.headers.get("Authorization", "")))
++            s = Software.subjects.get(cid)
++            return self._json({"caregiver_id": cid, **s}) if s else self._json({"message": "none"}, 404)
++        self._json({"message": "no"}, 404)
++
++    def do_POST(self):
++        if urlparse(self.path).path != "/files":
++            return self._json({"message": "no"}, 404)
++        length = int(self.headers.get("Content-Length") or 0)
++        raw = self.rfile.read(length)
++        boundary = self.headers["Content-Type"].split("boundary=")[1].encode()
++        fields: dict = {}
++        for part in raw.split(b"--" + boundary):
++            if b'name="' not in part:
++                continue
++            head, _, value = part.partition(b"\r\n\r\n")
++            name = head.split(b'name="')[1].split(b'"')[0].decode()
++            value = value.rsplit(b"\r\n", 1)[0]
++            fields[name] = value if name == "file" else value.decode()
++        sha = hashlib.sha256(fields["file"]).hexdigest()
++        duplicate = sha in Software.seen
++        Software.seen.add(sha)
++        if not duplicate:
++            Software.files.append({k: v for k, v in fields.items() if k != "file"} | {"size": len(fields["file"]), "auth": self.headers.get("Authorization", "")})
++        self._json({"id": len(Software.files), "duplicate": duplicate, "caregiver_id": 1, "problem": None}, 200 if duplicate else 201)
++
++
++def serve(handler):
++    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    return server, f"http://127.0.0.1:{server.server_address[1]}"
++
++
++ROWS = [
++    {"caregiver_id": 1, "caregiver_name": "Ida Initial", "active": "yes", "ichat_last_date": "", "ichat_pdf_on_file": "no"},
++    {"caregiver_id": 2, "caregiver_name": "Rita Renew", "active": "yes", "ichat_last_date": (TODAY - dt.timedelta(days=340)).isoformat(), "ichat_pdf_on_file": "yes"},
++    {"caregiver_id": 3, "caregiver_name": "Ned NotDue", "active": "yes", "ichat_last_date": (TODAY - dt.timedelta(days=100)).isoformat(), "ichat_pdf_on_file": "yes"},
++    {"caregiver_id": 4, "caregiver_name": "Exa Expired", "active": "yes", "ichat_last_date": (TODAY - dt.timedelta(days=400)).isoformat(), "ichat_pdf_on_file": "yes"},
++    {"caregiver_id": 5, "caregiver_name": "Ivan Inactive", "active": "no", "ichat_last_date": "", "ichat_pdf_on_file": "no"},
++    {"caregiver_id": 6, "caregiver_name": "Paula Pdfonly", "active": "yes", "ichat_last_date": "", "ichat_pdf_on_file": "yes"},
++]
++SUBJECTS = {
++    1: {"first_name": "Ida", "last_name": "Initial", "dob": "1998-01-06", "gender": "Female"},
++    2: {"first_name": "Rita", "last_name": "Renew", "dob": "1985-11-23", "gender": "Female"},
++    4: {"first_name": "Exa", "last_name": "Expired", "dob": "1970-07-30", "gender": "Male"},
++}
++
++
++class PureTests(unittest.TestCase):
++    def test_due_caregivers(self):
++        due, unknown = ip.due_caregivers(ROWS, TODAY)
++        self.assertEqual([(r["caregiver_name"], r["reason"]) for r in due],
++                         [("Ida Initial", "initial"), ("Exa Expired", "expired"), ("Rita Renew", "renewal")])
++        self.assertEqual(unknown, 1)                              # a report on file with no date is left to a person
++        self.assertEqual(len(ip.due_caregivers(ROWS, TODAY, limit=2)[0]), 2)
++        edge = [{"caregiver_id": 9, "caregiver_name": "Edge Case", "active": "yes",
++                 "ichat_last_date": (TODAY - dt.timedelta(days=335)).isoformat(), "ichat_pdf_on_file": "yes"}]
++        self.assertEqual(len(ip.due_caregivers(edge, TODAY)[0]), 1)         # exactly 30 days before the year is up
++        edge[0]["ichat_last_date"] = (TODAY - dt.timedelta(days=334)).isoformat()
++        self.assertEqual(ip.due_caregivers(edge, TODAY)[0], [])
++
++    def test_duplicate_guard(self):
++        prepared = {"1": (TODAY - dt.timedelta(days=3)).isoformat(), "2": (TODAY - dt.timedelta(days=30)).isoformat()}
++        self.assertTrue(ip.recently_prepared(prepared, 1, TODAY))
++        self.assertFalse(ip.recently_prepared(prepared, 2, TODAY))
++        self.assertFalse(ip.recently_prepared(prepared, 3, TODAY))
++        path = os.path.join(tempfile.mkdtemp(), "x", "prepared.json")
++        ip.save_prepared(prepared, path)
++        self.assertEqual(ip.load_prepared(path), prepared)
++        self.assertEqual(ip.load_prepared(path + ".missing"), {})
++
++    def test_search_never_guesses_race(self):
++        subject = SUBJECTS[1]
++        s = ip.search_for(subject, {})
++        self.assertFalse(s["ready"])
++        self.assertEqual(s["missing"], ["race"])
++        s = ip.search_for(subject, {"ICHAT_DEFAULT_RACE": "Unknown/Other"})
++        self.assertTrue(s["ready"])
++        self.assertEqual(s["fields"]["dob"], "01/06/1998")
++        self.assertEqual(s["fields"]["reason"], "Employment")
++
++    def test_results_row_parsing(self):
++        self.assertEqual(ip._person_and_date("SAYED, NOORA 01/06/1998 10/15/2026 PDF Remove"), ("Noora Sayed", "2026-10-15"))
++        self.assertEqual(ip._person_and_date("Noora Sayed 10/15/2026 PDF"), ("Noora Sayed", "2026-10-15"))
++
++    def test_forbidden_clicks_are_refused(self):
++        class Boom:
++            def click(self):
++                raise AssertionError("clicked")
++        for label in ("Checkout", "Pay Now", "Pay", "I'm not a robot", "Credit Card", "Cancel", "Remove", "Log out", "View Cart"):
++            with self.assertRaises(ip.ForbiddenAction):
++                ip._click(Boom(), label, ip.ORDER_CLICKS | ip.REPORT_LINKS)
++        with self.assertRaises(ip.ForbiddenAction):
++            ip._click(Boom(), "Submit")                           # not allowed unless --add-to-order passes it in
++        with self.assertRaises(ip.ForbiddenAction):
++            ip._click(Boom(), "Something else", ip.ORDER_CLICKS)
++
++
++class PortalTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.portal_srv, cls.portal_url = serve(Portal)
++        cls.soft_srv, cls.soft_url = serve(Software)
++        os.environ["ICHAT_BASE_URL"] = cls.portal_url + "/"
++        ip.PAUSE_SECONDS = 0
++        from playwright.sync_api import sync_playwright
++        with sync_playwright() as p:
++            browser = p.chromium.launch()
++            ctx = browser.new_context()
++            ctx.add_cookies([{"name": "s", "value": "1", "url": cls.portal_url}])
++            cls.good_session = json.dumps(ctx.storage_state())
++            browser.close()
++        cls.expired_session = json.dumps({"cookies": [], "origins": []})
++
++    @classmethod
++    def tearDownClass(cls):
++        cls.portal_srv.shutdown()
++        cls.soft_srv.shutdown()
++
++    def setUp(self):
++        Portal.submits, Portal.orders, Portal.traps, Portal.captcha, Portal.pending = [], [], [], False, {}
++        Portal.results = []
++        Software.subjects, Software.identity_calls, Software.files, Software.seen = dict(SUBJECTS), [], [], set()
++        ip.PREPARED_FILE = os.path.join(tempfile.mkdtemp(), "prepared.json")
++        self.slack: list[str] = []
++        self.cfg = {"SOFTWARE_API_URL": self.soft_url, "SOFTWARE_API_KEY": "test-key", "ICHAT_SESSION": self.good_session,
++                    "ICHAT_DEFAULT_RACE": "Unknown/Other"}
++
++    def post(self, cfg, text):
++        self.slack.append(text)
++
++    def run_prepare(self, **kw):
++        return ip.prepare_searches(self.cfg, self.post, load_rows=lambda c: ROWS, today=TODAY, **kw)
++
++    def assert_clean(self):
++        self.assertEqual(Portal.traps, [], "the agent clicked something it must never click")
++        blob = " ".join(self.slack)
++        for secret in ("1998", "1985", "1970", "Initial", "Renew", "Expired", "test-key", "1998-01-06"):
++            self.assertNotIn(secret, blob, "Slack must carry counts only")
++
++    def test_fill_mode_fills_and_checks_but_submits_nothing(self):
++        s = self.run_prepare()
++        self.assertEqual((s["due"], s["filled"], s["added_to_order"], s["errors"]), (3, 3, 0, 0))
++        self.assertEqual(s["date_unknown"], 1)
++        self.assertEqual(Portal.submits, [])
++        self.assertEqual(sorted(c for c, _ in Software.identity_calls), [1, 2, 4])
++        self.assertTrue(all(a == "Bearer test-key" for _, a in Software.identity_calls))
++        self.assertIn("nothing submitted", self.slack[-1])
++        self.assert_clean()
++
++    def test_add_to_order_adds_each_search_once_and_never_checks_out(self):
++        s = self.run_prepare(add_to_order=True)
++        self.assertEqual((s["filled"], s["added_to_order"], s["errors"]), (3, 3, 0))
++        self.assertEqual(len(Portal.orders), 3)
++        first = next(o for o in Portal.orders if o["first"] == "Ida")
++        self.assertEqual((first["reason"], first["last"], first["dob"], first["race"], first["gender"]),
++                         ("Employment", "Initial", "01/06/1998", "Unknown/Other", "Female"))
++        self.assertEqual(sorted(ip.load_prepared()), ["1", "2", "4"])
++        self.assertIn("needs ONE checkout", self.slack[-1])
++        self.assert_clean()
++
++        # A re-run must not add anyone a second time (each search costs $10).
++        again = self.run_prepare(add_to_order=True)
++        self.assertEqual((again["due"], again["already_in_order"], again["added_to_order"]), (0, 3, 0))
++        self.assertEqual(len(Portal.orders), 3)
++        self.assert_clean()
++
++    def test_only_one_named_caregiver(self):
++        s = self.run_prepare(add_to_order=True, only=["rita renew"])
++        self.assertEqual((s["due"], s["added_to_order"]), (1, 1))
++        self.assertEqual([o["first"] for o in Portal.orders], ["Rita"])
++        self.assert_clean()
++
++    def test_without_race_nobody_is_prepared(self):
++        self.cfg.pop("ICHAT_DEFAULT_RACE")
++        s = self.run_prepare(add_to_order=True)
++        self.assertEqual((s["not_ready"], s["filled"], s["added_to_order"]), (3, 0, 0))
++        self.assertEqual(s["missing"], {"race": 3})
++        self.assertEqual(Portal.submits, [])
++        self.assert_clean()
++
++    def test_expired_login_stops_before_any_personal_data_is_fetched(self):
++        self.cfg["ICHAT_SESSION"] = self.expired_session
++        s = self.run_prepare(add_to_order=True)
++        self.assertEqual(s["login_required"], 1)
++        self.assertEqual(Software.identity_calls, [])
++        self.assertEqual(Portal.submits, [])
++        self.assertIn("no longer works", self.slack[-1])
++        self.assert_clean()
++
++    def test_no_saved_session_at_all(self):
++        self.cfg.pop("ICHAT_SESSION")
++        ip.SESSION_FILE = os.path.join(tempfile.mkdtemp(), "none.json")
++        s = self.run_prepare()
++        self.assertEqual(s["login_required"], 1)
++        self.assertEqual(Software.identity_calls, [])
++
++    def test_a_robot_check_on_the_form_stops_the_run(self):
++        Portal.captcha = True
++        s = self.run_prepare(add_to_order=True)
++        self.assertEqual(s["captcha"], 1)
++        self.assertEqual((Portal.submits, Software.identity_calls), ([], []))
++        self.assertIn("robot check", self.slack[-1])
++        self.assert_clean()
++
++    def test_a_caregiver_without_details_is_counted_not_guessed(self):
++        Software.subjects.pop(2)
++        s = self.run_prepare(add_to_order=True)
++        self.assertEqual((s["no_identity"], s["added_to_order"]), (1, 2))
++        self.assertEqual(sorted(o["first"] for o in Portal.orders), ["Exa", "Ida"])
++
++    def test_collect_files_recent_reports_and_ignores_old_ones(self):
++        Portal.results = [("SAYED, NOORA", "01/06/1998", us(TODAY)), ("DOE, JANE", "02/02/1990", us(TODAY - dt.timedelta(days=2))),
++                          ("OLD, OLGA", "03/03/1980", us(TODAY - dt.timedelta(days=200)))]
++        self.cfg["ICHAT_RESULTS_URL"] = self.portal_url + "/results"
++        s = ip.collect_results(self.cfg, self.post, today=TODAY)
++        self.assertEqual((s["seen"], s["uploaded"], s["duplicates"], s["errors"]), (2, 2, 0, 0))
++        people = {f["person"]: f for f in Software.files}
++        self.assertEqual(set(people), {"Noora Sayed", "Jane Doe"})
++        self.assertEqual(people["Noora Sayed"]["kind"], "ichat_result")
++        self.assertEqual(people["Noora Sayed"]["searched_on"], TODAY.isoformat())
++        self.assertEqual(people["Noora Sayed"]["agent"], "DH-08")
++        self.assertEqual(Portal.traps, [])
++        self.assertNotIn("1998", " ".join(self.slack) + json.dumps(Software.files))      # the date of birth is never sent
++
++        again = ip.collect_results(self.cfg, self.post, today=TODAY)                      # same PDFs: the software de-duplicates
++        self.assertEqual((again["uploaded"], again["duplicates"]), (0, 2))
++        self.assertEqual(len(Software.files), 2)
++
++    def test_collect_needs_a_results_url_and_a_session(self):
++        self.assertIn("skipped", ip.collect_results(self.cfg, self.post))
++        self.cfg["ICHAT_RESULTS_URL"] = self.portal_url + "/results"
++        self.cfg["ICHAT_SESSION"] = self.expired_session
++        Portal.results = [("SAYED, NOORA", "01/06/1998", us(TODAY))]
++        self.assertEqual(ip.collect_results(self.cfg, self.post, today=TODAY)["login_required"], 1)
++        self.assertEqual(Software.files, [])
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)

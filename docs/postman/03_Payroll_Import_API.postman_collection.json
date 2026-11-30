@@ -1,0 +1,94 @@
+{
+  "info": {
+    "name": "03 Payroll Import API",
+    "description": "Historical payroll import. **preview:true** by default so local client pay data is not written.\n\nDocs: docs/PAYROLL_IMPORT_API.md",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "0. Login",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('Login 200', () => pm.response.to.have.status(200));",
+              "if (j.token) pm.environment.set('token', j.token);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "url": "{{baseUrl}}/login"
+      }
+    },
+    {
+      "name": "1. JSON import preview (no writes)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const j = pm.response.json();",
+              "pm.test('preview response', () => {",
+              "  pm.expect(j).to.be.an('object');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+        },
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"preview\": true,\n  \"payments\": [\n    {\n      \"paycheck_id\": \"pm-local-preview-001\",\n      \"employee_name\": \"DOES NOT EXIST, POSTMAN\",\n      \"pay_period_start\": \"2026-08-01\",\n      \"pay_period_end\": \"2026-08-15\",\n      \"pay_date\": \"2026-08-20\",\n      \"gross\": 100.00,\n      \"net\": 80.00\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/payroll/import",
+        "description": "Dry run only — unmatched name should surface in problems, nothing saved."
+      }
+    },
+    {
+      "name": "2. Unauthenticated import (expect 401)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": ["pm.test('HTTP 401', () => pm.response.to.have.status(401));"]
+          }
+        }
+      ],
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"preview\": true,\n  \"payments\": []\n}"
+        },
+        "url": "{{baseUrl}}/payroll/import"
+      }
+    }
+  ]
+}

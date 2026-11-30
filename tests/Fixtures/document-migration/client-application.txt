@@ -1,0 +1,21 @@
+First name: Jane
+Last name: Example
+Date of birth: 04/12/1950
+Gender: Female
+Phone: (313) 555-0148
+Email: jane.example@example.com
+Address: 100 Example Ave
+City: Detroit
+State: MI
+ZIP: 48201
+County: Wayne
+Preferred language: English
+Medicaid ID: 9000000001
+Medicare ID: 1EG4TE5MK72
+Emergency contact: Sam Example
+Emergency phone: (313) 555-0199
+Primary care physician: Ada Quinn
+PCP phone: (313) 555-0177
+Medical conditions: Osteoarthritis
+Referral source: Doctor referral
+Referred by: Ada Quinn

@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Serenity Cares — Where Sigma data appears</title>
+  <link rel="stylesheet" href="/serenitycaresmi-theme.css">
+  <style>
+    body { margin: 0; background: #F4F7F5; font-family: "Instrument Sans", system-ui, sans-serif; color: #122420; }
+    .demo-banner {
+      background: #C94A9A; color: #FBF3E3; padding: 10px 18px; font-size: 13px; font-weight: 600;
+      position: relative; z-index: 50;
+    }
+    .demo-banner span { opacity: .85; font-weight: 500; margin-left: 8px; }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 22px 20px 48px; }
+    .callout {
+      margin: 0 0 14px; padding: 12px 14px; border-radius: 12px;
+      background: #FFF8E8; border: 1px solid #E8D5A8; color: #6B4A0A; font-size: 13.5px; line-height: 1.45;
+    }
+    .callout b { color: #3a2a06; }
+    .screen { display: none; }
+    .screen.on { display: block; }
+    .nav-demo { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 18px; }
+    .nav-demo a {
+      text-decoration: none; font: 600 13px/1.2 "Instrument Sans", system-ui, sans-serif;
+      padding: 9px 14px; border-radius: 11px; border: 1px solid #D3DED8; background: #fff; color: #122420;
+    }
+    .nav-demo a.on { background: #E569B6; border-color: #E569B6; color: #fff; }
+    .hl-box { outline: 3px solid #6ECED9; outline-offset: 3px; border-radius: 14px; }
+    .hl-tab { box-shadow: 0 0 0 3px #6ECED9; border-radius: 999px; }
+  </style>
+</head>
+<body>
+  <div class="demo-banner">
+    Client guide — Sigma data location
+    <span>Sample UI matching Billing &amp; Claims (not live PHI)</span>
+  </div>
+  <div class="wrap">
+    <div class="nav-demo">
+      <a href="#paid" class="on" data-screen="paid">1. Bills → Paid</a>
+      <a href="#payments" data-screen="payments">2. Payments → Paid in full</a>
+      <a href="#review" data-screen="review">3. Payments → Couldn't match</a>
+      <a href="#import" data-screen="import">4. Import Sigma report</a>
+    </div>
+
+    <!-- SCREEN 1: Paid bills -->
+    <div id="paid" class="screen on bb">
+      <div class="callout">
+        <b>Where matched Sigma payments show:</b>
+        Billing &amp; Claims → <b>Bills</b> tab → filter <b>Paid</b>.
+        After Wednesday import, matched DHS bills move here with status Paid in full.
+      </div>
+      <div class="bb-head">
+        <div class="bb-titlewrap">
+          <h1 class="vx-h1" style="font-family:Sora,system-ui;font-size:28px;margin:0;">Billing &amp; Claims</h1>
+          <p class="bb-sub">Build, send, and track every bill · Classic list</p>
+        </div>
+        <div class="bb-acts">
+          <button type="button" class="bb-btn">Export</button>
+          <button type="button" class="bb-btn">Import Sigma report</button>
+          <button type="button" class="bb-btn bb-money">Generate &amp; submit</button>
+        </div>
+      </div>
+      <nav class="bb-views">
+        <a href="#" class="on"><b>Bills</b><small>Build, send, track each bill</small></a>
+        <a href="#"><b>Payments</b><small>What came back vs what we billed</small></a>
+        <a href="#"><b>Deposits</b><small>Confirm the money hit the bank</small></a>
+      </nav>
+      <div class="bb-tabs" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <a href="#" style="text-decoration:none;padding:6px 12px;border-radius:999px;background:#fff;border:1px solid #D3DED8;color:#54655F;font-size:12.5px;font-weight:600;">All <span class="c">42</span></a>
+        <a href="#" style="text-decoration:none;padding:6px 12px;border-radius:999px;background:#fff;border:1px solid #D3DED8;color:#54655F;font-size:12.5px;font-weight:600;">Awaiting payment <span class="c">11</span></a>
+        <a href="#" class="hl-tab" style="text-decoration:none;padding:6px 12px;border-radius:999px;background:#C94A9A;color:#fff;font-size:12.5px;font-weight:600;">Paid <span class="c" style="background:rgba(255,255,255,.2);padding:1px 7px;border-radius:999px;margin-left:4px;">8</span></a>
+        <a href="#" style="text-decoration:none;padding:6px 12px;border-radius:999px;background:#fff;border:1px solid #D3DED8;color:#54655F;font-size:12.5px;font-weight:600;">Ready to send <span class="c">3</span></a>
+      </div>
+      <section class="bb-list hl-box">
+        <div class="bb-lh">
+          <h2>Paid · September 2026 · DHS</h2>
+          <p>These bills were matched from the Wednesday Sigma remittance (API or CSV import).</p>
+        </div>
+        <div class="bb-tw">
+          <table class="bb-t">
+            <thead><tr><th>Client</th><th>Hours → billed</th><th>Amount</th><th>Status</th><th class="r">Next step</th></tr></thead>
+            <tbody>
+              <tr class="row">
+                <td><div class="nm"><b>Sample Client A</b><span><em class="pg dhs">DHS Home Help</em> Sep 2026 · MDHHS</span></div></td>
+                <td><div class="hr"><b>86 hrs</b><span>Hourly · $18.56</span></div></td>
+                <td><div class="am"><b>$1,596.38</b><span>ASHA04728994-01</span></div></td>
+                <td><span class="st g">Paid in full</span><small class="sub">EFT 491 260001035963 · Sigma</small></td>
+                <td class="r"><button type="button" class="bb-btn sm">View</button></td>
+              </tr>
+              <tr class="row">
+                <td><div class="nm"><b>Sample Client B</b><span><em class="pg dhs">DHS Home Help</em> Sep 2026 · MDHHS</span></div></td>
+                <td><div class="hr"><b>72 hrs</b><span>Hourly · $18.56</span></div></td>
+                <td><div class="am"><b>$1,336.32</b><span>ASHA04728994-02</span></div></td>
+                <td><span class="st g">Paid in full</span><small class="sub">EFT 491 260001035963 · Sigma</small></td>
+                <td class="r"><button type="button" class="bb-btn sm">View</button></td>
+              </tr>
+              <tr class="row">
+                <td><div class="nm"><b>Sample Client C</b><span><em class="pg dhs">DHS Home Help</em> Sep 2026 · MDHHS</span></div></td>
+                <td><div class="hr"><b>64 hrs</b><span>Hourly · $18.56</span></div></td>
+                <td><div class="am"><b>$1,187.84</b><span>ASHA04728994-03</span></div></td>
+                <td><span class="st g">Paid in full</span><small class="sub">EFT 491 260001035963 · Sigma</small></td>
+                <td class="r"><button type="button" class="bb-btn sm">View</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- SCREEN 2: Payments paid in full -->
+    <div id="payments" class="screen bb">
+      <div class="callout">
+        <b>Second place to confirm money posted:</b>
+        Billing &amp; Claims → <b>Payments</b> → <b>Paid in full</b> / Received tile.
+        “Sigma Portal · reports imported by the agent” shows the last import time.
+      </div>
+      <div class="bb-head">
+        <div class="bb-titlewrap">
+          <h1 class="vx-h1" style="font-family:Sora,system-ui;font-size:28px;margin:0;">Billing &amp; Claims</h1>
+          <p class="bb-sub">What came back vs what we billed</p>
+        </div>
+        <div class="bb-acts">
+          <button type="button" class="bb-btn">Import Sigma report</button>
+        </div>
+      </div>
+      <nav class="bb-views">
+        <a href="#"><b>Bills</b><small>Build, send, track each bill</small></a>
+        <a href="#" class="on"><b>Payments <span class="c r">2 to match</span></b><small>What came back vs what we billed</small></a>
+        <a href="#"><b>Deposits</b><small>Confirm the money hit the bank</small></a>
+      </nav>
+      <div class="bb-srcs">
+        <div class="src">
+          <i></i><div><b>Claim.MD · EOBs sync automatically</b>
+          <span>MICH / ICO and DAAA payments (835) post to their bills on their own</span></div>
+        </div>
+        <div class="src hl-box">
+          <i></i><div><b>Sigma Portal · reports imported by the agent</b>
+          <span>DHS remittances are matched to bills · last import Wed 3:14 PM</span></div>
+          <button type="button" class="bb-btn sm">Import report</button>
+        </div>
+        <a class="src warn" href="#review">
+          <i></i><div><b>2 couldn't be matched</b><span>Review and pick the right bill</span></div>
+        </a>
+      </div>
+      <div class="bb-tiles">
+        <div class="tile t-b"><span>Billed</span><b>$42,180</b><small>28 bills</small></div>
+        <a class="tile t-g on hl-box" href="#"><span>Received</span><b>$7,931</b><small>8 paid in full</small></a>
+        <div class="tile t-o"><span>Not yet paid</span><b>$31,410</b><small>18 bills awaiting</small></div>
+        <a class="tile t-r" href="#"><span>Underpaid</span><b>$0</b><small>0 short</small></a>
+        <a class="tile t-a" href="#"><span>Overpaid</span><b>+$0</b><small>0 over</small></a>
+      </div>
+      <div class="bb-pfil">
+        <div class="bb-seg">
+          <a href="#review">Couldn't match <span class="c r">2</span></a>
+          <a href="#">Underpaid <span class="c">0</span></a>
+          <a href="#">Overpaid <span class="c">0</span></a>
+          <a href="#" class="on">Paid in full <span class="c">8</span></a>
+        </div>
+      </div>
+      <section class="bb-list">
+        <div class="bb-lh"><h2>Paid in full</h2><p>Bills where Sigma payment matched within $5 of the billed amount.</p></div>
+        <div class="bb-tw">
+          <table class="bb-t">
+            <thead><tr><th>Client</th><th>Billed</th><th>Received</th><th>Reference</th><th class="r">Status</th></tr></thead>
+            <tbody>
+              <tr class="row">
+                <td><div class="nm"><b>Sample Client A</b><span>DHS · Sep 2026</span></div></td>
+                <td>$1,596.38</td>
+                <td><b>$1,596.38</b></td>
+                <td>EFT 491 260001035963</td>
+                <td class="r"><span class="st g">Paid in full</span></td>
+              </tr>
+              <tr class="row">
+                <td><div class="nm"><b>Sample Client B</b><span>DHS · Sep 2026</span></div></td>
+                <td>$1,336.32</td>
+                <td><b>$1,336.32</b></td>
+                <td>EFT 491 260001035963</td>
+                <td class="r"><span class="st g">Paid in full</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- SCREEN 3: Couldn't match -->
+    <div id="review" class="screen bb">
+      <div class="callout">
+        <b>If a line did not match a bill:</b>
+        Billing &amp; Claims → <b>Payments</b> → <b>Couldn't match</b>.
+        Staff picks the correct bill once; Serenity Cares remembers the name for next Wednesday.
+      </div>
+      <div class="bb-head">
+        <div class="bb-titlewrap">
+          <h1 class="vx-h1" style="font-family:Sora,system-ui;font-size:28px;margin:0;">Billing &amp; Claims</h1>
+          <p class="bb-sub">Unmatched remittance lines</p>
+        </div>
+      </div>
+      <nav class="bb-views">
+        <a href="#"><b>Bills</b><small>Build, send, track each bill</small></a>
+        <a href="#" class="on"><b>Payments <span class="c r">2 to match</span></b><small>What came back vs what we billed</small></a>
+        <a href="#"><b>Deposits</b><small>Confirm the money hit the bank</small></a>
+      </nav>
+      <div class="bb-pfil">
+        <div class="bb-seg hl-box">
+          <a href="#" class="on">Couldn't match <span class="c">2</span></a>
+          <a href="#">Underpaid <span class="c">0</span></a>
+          <a href="#">Overpaid <span class="c">0</span></a>
+          <a href="#">Paid in full <span class="c">8</span></a>
+        </div>
+      </div>
+      <section class="bb-list">
+        <div class="bb-lh">
+          <h2>Couldn't match</h2>
+          <p>Remittance lines (Claim.MD ERA or Wednesday Sigma/DHS CSV) that didn’t uniquely match one bill.</p>
+        </div>
+        <div class="bb-tw">
+          <table class="bb-t">
+            <thead><tr><th>Source</th><th>What came in</th><th>Amount</th><th>Why it wasn't matched</th><th class="r">Next step</th></tr></thead>
+            <tbody>
+              <tr class="row">
+                <td><div class="nm"><b>Sigma</b><span>EFT 491 260001035963 · Wed 3:14 PM</span></div></td>
+                <td>Unknown Client Name<div class="muted small">8/1/2026 – 8/31/2026</div></td>
+                <td><b>$412.00</b></td>
+                <td>No unique bill for this invoice / name + month</td>
+                <td class="r"><button type="button" class="bb-btn sm pri">Link bill</button></td>
+              </tr>
+              <tr class="row">
+                <td><div class="nm"><b>Sigma</b><span>EFT 491 260001035963 · Wed 3:14 PM</span></div></td>
+                <td>Name mismatch on remittance<div class="muted small">8/1/2026 – 8/31/2026</div></td>
+                <td><b>$198.50</b></td>
+                <td>Multiple possible bills — needs a person</td>
+                <td class="r"><button type="button" class="bb-btn sm pri">Link bill</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- SCREEN 4: Import modal -->
+    <div id="import" class="screen bb">
+      <div class="callout">
+        <b>CSV import in the app (same matcher as the API):</b>
+        Click <b>Import Sigma report</b> on Billing &amp; Claims. When finished, the summary shows
+        how many payments posted vs how many went to Couldn't match — same numbers the API returns.
+      </div>
+      <div class="bb-head" style="opacity:.45;pointer-events:none;">
+        <div class="bb-titlewrap">
+          <h1 class="vx-h1" style="font-family:Sora,system-ui;font-size:28px;margin:0;">Billing &amp; Claims</h1>
+        </div>
+        <div class="bb-acts">
+          <button type="button" class="bb-btn">Import Sigma report</button>
+        </div>
+      </div>
+      <div class="bb-confirm" style="position:relative;inset:auto;background:rgba(10,30,26,.08);border-radius:18px;padding:28px;min-height:420px;">
+        <div class="box" style="width:min(480px,100%);margin:0 auto;">
+          <h3>Import Sigma report</h3>
+          <p>Upload the Sigma (DHS) Checks/EFT CSV or Excel. Live progress shows while lines are matched. Unmatched lines go to Payments → Couldn't match.</p>
+          <div style="margin-top:8px;padding:14px;border:1px dashed #D3DED8;border-radius:12px;background:#F4F7F5;font-size:13px;color:#54655F;">
+            2026-09-29_9246838803_7931.36.csv
+          </div>
+          <div class="hl-box" style="margin-top:14px;padding:14px;border-radius:12px;background:#EEF3F0;">
+            <div style="font-size:12.5px;font-weight:700;color:#C94A9A;margin-bottom:8px;">Import finished</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:13px;">
+              <div>Parsed: <b>8</b></div>
+              <div>Posted: <b style="color:#C94A9A;">8</b></div>
+              <div>Posted amount: <b>$7,931.36</b></div>
+              <div>Couldn't match: <b>0</b></div>
+            </div>
+            <p style="margin:10px 0 0;font-size:12.5px;color:#54655F;">Sigma import (CSV): 8 payments posted totaling $7,931.36; all matched.</p>
+          </div>
+          <div class="row2">
+            <button type="button" class="bb-btn">Close</button>
+            <button type="button" class="bb-btn pri">Done</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const links = document.querySelectorAll('.nav-demo a');
+    const screens = document.querySelectorAll('.screen');
+    function show(id) {
+      screens.forEach(s => s.classList.toggle('on', s.id === id));
+      links.forEach(a => a.classList.toggle('on', a.dataset.screen === id));
+    }
+    links.forEach(a => a.addEventListener('click', e => {
+      e.preventDefault();
+      show(a.dataset.screen);
+      history.replaceState(null, '', '#' + a.dataset.screen);
+    }));
+    const hash = (location.hash || '#paid').slice(1);
+    if (document.getElementById(hash)) show(hash);
+  </script>
+</body>
+</html>

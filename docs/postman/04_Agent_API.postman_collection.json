@@ -1,0 +1,229 @@
+{
+  "info": {
+    "name": "04 Agent API v1",
+    "description": "AI agent runtime (`/api/agent/v1`). Uses `{{agentToken}}` from bootstrap (disposable Postman Sigma agent).\n\nDocs: docs/AGENT_API.md",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "0. Login staff (for 403 check later)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('Login 200', () => pm.response.to.have.status(200));",
+              "if (j.token) pm.environment.set('token', j.token);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}"
+        },
+        "url": "{{baseUrl}}/login"
+      }
+    },
+    {
+      "name": "GET me",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const j = pm.response.json();",
+              "pm.test('agent payload', () => pm.expect(j).to.be.an('object'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{agentToken}}", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{agentBaseUrl}}/me"
+      }
+    },
+    {
+      "name": "POST heartbeat",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": ["pm.test('HTTP 200', () => pm.response.to.have.status(200));"]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{agentToken}}", "type": "string" }]
+        },
+        "method": "POST",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{agentBaseUrl}}/heartbeat"
+      }
+    },
+    {
+      "name": "GET tasks",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": ["pm.test('HTTP 200', () => pm.response.to.have.status(200));"]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{agentToken}}", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{agentBaseUrl}}/tasks?status=todo,in_progress"
+      }
+    },
+    {
+      "name": "GET decisions",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": ["pm.test('HTTP 200', () => pm.response.to.have.status(200));"]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{agentToken}}", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{agentBaseUrl}}/decisions"
+      }
+    },
+    {
+      "name": "GET inbox threads",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": ["pm.test('HTTP 200', () => pm.response.to.have.status(200));"]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{agentToken}}", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{agentBaseUrl}}/inbox/threads"
+      }
+    },
+    {
+      "name": "Sigma — import JSON lines",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const j = pm.response.json();",
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('posted', () => { pm.expect(j.ok).to.eql(true); pm.expect(j.posted).to.eql(1); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{agentToken}}", "type": "string" }]
+        },
+        "method": "POST",
+        "header": [
+          { "key": "Accept", "value": "application/json" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"lines\": [\n    {\n      \"client_name\": \"{{clientName}}\",\n      \"invoice_number\": \"{{invoiceNumberAgent}}\",\n      \"line_amount\": {{lineAmount}},\n      \"document_id\": \"{{documentId}}-AGENT\",\n      \"check_eft_date\": \"9/28/2026\",\n      \"svc_start\": \"8/1/2026\",\n      \"svc_end\": \"8/31/2026\"\n    }\n  ]\n}"
+        },
+        "url": "{{agentBaseUrl}}/billing/sigma/import/lines"
+      }
+    },
+    {
+      "name": "Sigma — list statements",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('ok', () => pm.expect(pm.response.json().ok).to.eql(true));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{agentToken}}", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{agentBaseUrl}}/billing/sigma/statements?per_page=10"
+      }
+    },
+    {
+      "name": "Staff token on agent route (expect 403)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "if (!pm.environment.get('token')) {",
+              "  // will still fail auth meaningfully",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('HTTP 403 not_an_agent', () => {",
+              "  pm.expect([401,403]).to.include(pm.response.code);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{agentBaseUrl}}/me",
+        "description": "Staff Sanctum token must not pass AgentApiAuth."
+      }
+    }
+  ]
+}

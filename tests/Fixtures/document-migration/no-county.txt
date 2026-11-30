@@ -1,0 +1,4 @@
+City: Detroit
+State: MI
+ZIP: 48201
+Address: 100 Example Ave

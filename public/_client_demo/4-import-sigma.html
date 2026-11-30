@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>4 — Import Sigma report</title>
+  <link rel="stylesheet" href="/serenitycaresmi-theme.css">
+  <style>
+    body { margin: 0; background: #F4F7F5; font-family: "Instrument Sans", system-ui, sans-serif; }
+    .demo-banner { background: #C94A9A; color: #FBF3E3; padding: 10px 18px; font-size: 13px; font-weight: 600; }
+    .demo-banner span { opacity: .85; font-weight: 500; margin-left: 8px; }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 22px 20px 40px; }
+    .callout { margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: #FFF8E8; border: 1px solid #E8D5A8; color: #6B4A0A; font-size: 13.5px; line-height: 1.45; }
+    .callout b { color: #3a2a06; }
+    .hl-box { outline: 3px solid #6ECED9; outline-offset: 3px; border-radius: 12px; }
+    .stage { position: relative; min-height: 520px; border-radius: 18px; background: rgba(10,30,26,.08); padding: 28px; display: grid; place-items: center; }
+  </style>
+</head>
+<body>
+  <div class="demo-banner">Client guide — where Sigma data appears <span>Screen 4 of 4 · Sample UI (not live PHI)</span></div>
+  <div class="wrap bb">
+    <div class="callout"><b>CSV import in the app</b> uses the same matcher as the API. When finished, Posted / Couldn't match counts are the proof — same numbers the API returns.</div>
+    <div class="bb-head" style="opacity:.4;">
+      <div class="bb-titlewrap">
+        <h1 class="vx-h1" style="font-family:Sora,system-ui;font-size:28px;margin:0;">Billing &amp; Claims</h1>
+      </div>
+      <div class="bb-acts"><button type="button" class="bb-btn">Import Sigma report</button></div>
+    </div>
+    <div class="stage">
+      <div class="bb-confirm" style="position:relative;inset:auto;background:transparent;display:block;">
+        <div class="box" style="width:min(480px,100%);margin:0 auto;">
+          <h3>Import Sigma report</h3>
+          <p>Upload the Sigma (DHS) Checks/EFT CSV or Excel. Unmatched lines go to Payments → Couldn't match.</p>
+          <div style="margin-top:8px;padding:14px;border:1px dashed #D3DED8;border-radius:12px;background:#F4F7F5;font-size:13px;color:#54655F;">
+            2026-09-29_9246838803_7931.36.csv
+          </div>
+          <div class="hl-box" style="margin-top:14px;padding:14px;background:#EEF3F0;">
+            <div style="font-size:12.5px;font-weight:700;color:#C94A9A;margin-bottom:8px;">Import finished</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:13px;">
+              <div>Parsed: <b>8</b></div>
+              <div>Posted: <b style="color:#C94A9A;">8</b></div>
+              <div>Posted amount: <b>$7,931.36</b></div>
+              <div>Couldn't match: <b>0</b></div>
+            </div>
+            <p style="margin:10px 0 0;font-size:12.5px;color:#54655F;">Sigma import (CSV): 8 payments posted totaling $7,931.36; all matched.</p>
+          </div>
+          <div class="row2">
+            <button type="button" class="bb-btn">Close</button>
+            <button type="button" class="bb-btn pri">Done</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

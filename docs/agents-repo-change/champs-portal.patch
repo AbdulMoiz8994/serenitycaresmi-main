@@ -1,0 +1,797 @@
+diff --git a/agents/agent_specs.py b/agents/agent_specs.py
+index 24cac5b..4b3c618 100644
+--- a/agents/agent_specs.py
++++ b/agents/agent_specs.py
+@@ -41,7 +41,7 @@ CAP_KEYS: dict[str, list[str]] = {
+     "office_ally": ["OFFICE_ALLY_API_KEY"],
+     "asw_email": ["ASW_EMAIL"],
+     "accountantsworld": ["ACCOUNTANTSWORLD_API_KEY"],
+-    "champs_portal": ["CHAMPS_USER", "CHAMPS_PASS"],
++    "champs_portal": ["CHAMPS_ACCOUNTS"],  # per-caregiver MiLogin logins (JSON) — there is no agency login
+     "ichat_portal": ["ICHAT_USER", "ICHAT_PASS"],
+     "hhaexchange": ["HHAX_API_KEY"],
+     "web_search": ["WEB_SEARCH_API_KEY"],
+diff --git a/agents/champs_portal.py b/agents/champs_portal.py
+new file mode 100644
+index 0000000..6fa9a07
+--- /dev/null
++++ b/agents/champs_portal.py
+@@ -0,0 +1,411 @@
++"""
++SSHC CHAMPS PORTAL AGENT (DH-06) — checks, caregiver by caregiver, whether the state has issued the
++CHAMPS Provider ID, and reports what it finds to the SSHC software.
++
++Why it exists: SSHC staff complete each caregiver's CHAMPS enrollment on the caregiver's behalf (signed
++MSA form) and then have to come back 24–48 business hours later to see whether a Provider ID was issued.
++That daily "go and look" is what this agent does. (Flow from Ali's training videos + the State of Michigan
++"Home Help Individual Provider New Enrollment" instructions; see agents/champs_kb.py.)
++
++Logins: each caregiver has their OWN MiLogin + CHAMPS account (no agency login). They live in the caregiver's CHART in the
++software (encrypted); the agent fetches ONE login at a time from the audited `GET {SOFTWARE_API_URL}/champs-login/{caregiver_id}`
++(token ability `agent-api:credentials`) just before it signs in. The `CHAMPS_ACCOUNTS` secret is now only (a) a fallback
++login for someone whose chart has none and (b) a home for extras the software does not hold (ssn, dob, zip, application_id).
++
++Per caregiver:
++  1. MiLogin for Business: User ID + password -> Log In.
++  2. MiLogin home -> CHAMPS -> accept the terms -> Launch service.
++  3. CHAMPS landing, two shapes:
++       a. a profile selector holding "<NAME> <7 digits> ATI"  -> a Provider ID exists. Select
++          "Atypical Access" -> Go and read it from the header. => champs_status active + provider_id.
++       b. "New Enrollment" / "Track Application" only         -> no Provider ID yet.
++          If the account entry carries the Application ID + SSN + DOB + home zip, open Track Application
++          and read the state's message (e.g. "requires additional information").
++
++What it writes (`champs_status`, agent DH-06): {provider_id, champs_status:'active'} when found, or an
++{issue, message} when a person has to act (additional information required, application never submitted,
++saved login rejected). The software turns a Provider ID into a PROPOSAL a person approves, and an issue
++into a note on the caregiver. Nothing else is written; unchanged "still waiting" results are not sent.
++
++What it must NEVER do (allow-list in _click — anything not listed is refused): New Enrollment, Manage
++Provider Information, Add / Save / Finish, Submit Application / Submit Modification, Undo Update, change
++passwords. It only looks. Starting or submitting an enrollment stays a human job (the submit is a legal
++attestation the caregiver agreed to on the MSA form).
++
++SSNs/passwords are only ever typed into the portal: never logged, never written to the software, never
++sent to Slack (counts only).
++
++Optional secret `CHAMPS_ACCOUNTS` (JSON, AWS Secrets Manager `sshc/runtime`), keyed by caregiver name:
++  {"Sue Pending": {"application_id": "A1001", "ssn": "123456789", "dob": "03/14/1990", "zip": "48201"}, ...}
++  Add `"user"` + `"password"` only for someone whose chart has no login. `application_id`/`ssn`/`dob`/`zip` are optional —
++  without them the agent can still read an issued Provider ID, it just cannot run Track Application.
++
++Run:   python orchestrator.py champs-portal             # daily
++       python orchestrator.py champs-portal-discover    # one-time calibration (screenshots + element names)
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import json
++import logging
++import os
++import re
++import time
++
++log = logging.getLogger("sshc")
++
++AGENT_CODE = "DH-06"
++LOGIN_URL = os.environ.get("CHAMPS_LOGIN_URL", "https://milogintp.michigan.gov")
++MAX_PER_RUN = 25                  # be gentle with the state portals
++MIN_AGE_DAYS = 1                  # CHAMPS needs 24–48 business hours; do not look sooner
++PAUSE_SECONDS = float(os.environ.get("CHAMPS_PAUSE_SECONDS", "4"))
++DISCOVER_DIR = os.environ.get("SSHC_CHAMPS_DISCOVER_DIR", "/opt/sshc/state/champs-discover")
++
++# The ONLY things the agent may click, matched on the exact visible label. Everything else is refused.
++ALLOWED_CLICKS = {"log in", "login", "champs", "launch service", "acknowledge/agree", "i agree", "go", "track application", "next"}
++# "Submit" is only the Track Application form's own button — see _track().
++TRACK_SUBMIT = "submit"
++# Belt and braces: never, whatever the page is.
++FORBIDDEN = re.compile(r"enroll|manage provider|add|save|finish|submit (application|modification|enrollment)|undo|close|password|log ?out|delete|remove", re.I)
++
++MFA_TEXT = re.compile(r"passcode|verification code|verify your identity|one-time|authenticator|text message|voice call", re.I)
++LOGIN_FAILED_TEXT = re.compile(r"invalid|incorrect|locked|unable to (log|sign)|not recogni[sz]ed|try again", re.I)
++
++
++class ForbiddenAction(RuntimeError):
++    pass
++
++
++def _click(locator, label: str, extra: tuple[str, ...] = ()) -> None:
++    clean = re.sub(r"\s+", " ", label).strip().lower()
++    if FORBIDDEN.search(label) or clean not in (ALLOWED_CLICKS | set(extra)):
++        raise ForbiddenAction(f"refusing to click '{label}'")
++    locator.click()
++
++
++def _by_text(page, text: str):
++    """A clickable element by its visible text (button, link, or the text itself)."""
++    exact = re.compile(rf"^\s*{re.escape(text)}\s*$", re.I)
++    for loc in (page.get_by_role("button", name=exact), page.get_by_role("link", name=exact), page.get_by_text(exact)):
++        if loc.count():
++            return loc.first
++    raise LookupError(f"'{text}' not found on {page.url}")
++
++
++def _go(page, text: str, extra: tuple[str, ...] = ()) -> None:
++    _click(_by_text(page, text), text, extra)
++    page.wait_for_load_state("networkidle")
++
++
++def _page_text(page) -> str:
++    try:
++        return re.sub(r"\s+", " ", page.inner_text("body")).strip()
++    except Exception:  # noqa: BLE001
++        return ""
++
++
++# ---- pure helpers (unit-tested without a browser) -----------------------------------------------
++
++def provider_id_from(text: str) -> str | None:
++    """The Provider ID in a profile string ('CAMPBELL MARKEYZE 6163203 ATI') or a record header ('Provider ID: 6163203')."""
++    # Deliberately not champs_kb.extract_provider_id: its "any lone 7-digit number" fallback could read a phone number.
++    m = re.search(r"\b(\d{6,8})\s+ATI\b", text or "", re.I) or re.search(r"Provider\s*ID[:\s]+(\d{6,8})", text or "", re.I)
++    return m.group(1) if m else None
++
++
++def classify_tracking_message(text: str) -> tuple[str, str]:
++    """(issue, message) for the box the Track Application page shows; ('', '') when it only says it is in progress."""
++    t = re.sub(r"\s+", " ", text or "").strip()
++    if re.search(r"additional information|outstanding information", t, re.I):
++        return "additional_information_required", t[:240]
++    if re.search(r"not (been )?(completed|submitted)|have not completed", t, re.I):
++        return "application_not_submitted", t[:240]
++    if re.search(r"denied|rejected|terminated|closed", t, re.I):
++        return "application_denied", t[:240]
++    return "", ""
++
++
++def parse_accounts(raw) -> dict[str, dict]:
++    """CHAMPS_ACCOUNTS secret -> {caregiver name (lower): account}. Bad/empty -> {}."""
++    if not raw:
++        return {}
++    try:
++        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
++    except (ValueError, TypeError):
++        log.warning("[champs] CHAMPS_ACCOUNTS is not valid JSON; ignoring it.")
++        return {}
++    return {str(k).strip().lower(): v for k, v in data.items() if isinstance(v, dict) and v.get("user") and v.get("password")}
++
++
++def parse_entries(raw) -> dict[str, dict]:
++    """CHAMPS_ACCOUNTS -> {caregiver name (lower): entry}, keeping entries that carry only extras (ssn, dob, zip, ...)."""
++    if not raw:
++        return {}
++    try:
++        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
++    except (ValueError, TypeError):
++        return {}
++    return {str(k).strip().lower(): v for k, v in data.items() if isinstance(v, dict)}
++
++
++def _software(cfg: dict) -> tuple[str, str]:
++    return ((cfg or {}).get("SOFTWARE_API_URL") or os.environ.get("SOFTWARE_API_URL", ""),
++            (cfg or {}).get("SOFTWARE_API_KEY") or os.environ.get("SOFTWARE_API_KEY", ""))
++
++
++def fetch_login(cfg: dict, caregiver_id) -> dict | None:
++    """ONE caregiver's MiLogin login from the chart, via the audited software endpoint. None when there is none or the
++    software cannot be reached. Nothing from the response is ever logged."""
++    base, key = _software(cfg)
++    if not base or not caregiver_id:
++        return None
++    try:
++        import requests
++        r = requests.get(f"{base.rstrip('/')}/champs-login/{caregiver_id}",
++                         headers={"Authorization": f"Bearer {key}"} if key else {}, timeout=30)
++        if r.status_code != 200:
++            log.info("[champs] the software holds no login for a caregiver (HTTP %s).", r.status_code)
++            return None
++        data = r.json()
++    except Exception as e:  # noqa: BLE001
++        log.warning("[champs] could not fetch a login from the software (%s).", type(e).__name__)
++        return None
++    if not (data.get("user") and data.get("password")):
++        return None
++    return {k: data[k] for k in ("user", "password", "email") if data.get(k)}
++
++
++def resolve_account(cfg: dict, row: dict, accounts: dict[str, dict], entries: dict[str, dict]) -> dict | None:
++    """The caregiver's sign-in: the chart's login (software) first, the CHAMPS_ACCOUNTS login only as a fallback.
++    Extras the software does not hold (ssn, dob, zip, application_id, email) always come from the secret entry."""
++    name = (row.get("caregiver_name") or "").strip().lower()
++    extras = {k: v for k, v in entries.get(name, {}).items() if k in ("ssn", "dob", "zip", "application_id", "email")}
++    login = fetch_login(cfg, row.get("caregiver_id")) if str(row.get("has_login", "")).strip().lower() != "no" else None
++    if login is None and name in accounts:
++        login = {"user": accounts[name]["user"], "password": accounts[name]["password"]}
++    return {**extras, **login} if login else None
++
++
++def due_caregivers(rows: list[dict], accounts: dict[str, dict], today: dt.date | None = None) -> list[dict]:
++    """champs_status rows worth a look today: not active yet, a login exists (chart `has_login` or the secret), and the state has had time."""
++    today = today or dt.date.today()
++    out = []
++    for r in rows:
++        name = (r.get("caregiver_name") or "").strip()
++        status = (r.get("champs_status") or "").strip().lower()
++        has_login = str(r.get("has_login", "")).strip().lower() == "yes"
++        if not name or (name.lower() not in accounts and not has_login) or status in ("active", "denied", "in_progress"):
++            continue
++        app_id = (r.get("application_id") or accounts.get(name.lower(), {}).get("application_id") or "").strip()
++        if status == "none" and not app_id:
++            continue            # never started — nothing for the state to have issued
++        sub = (r.get("submitted_date") or "").strip()
++        try:
++            if sub and (today - dt.date.fromisoformat(sub[:10])).days < MIN_AGE_DAYS:
++                continue
++        except ValueError:
++            pass
++        out.append({**r, "application_id": app_id})
++    return out[:MAX_PER_RUN]
++
++
++# ---- portal steps -------------------------------------------------------------------------------
++
++def login(page, user: str, password: str) -> str:
++    """Returns 'ok' | 'bad_login' | 'mfa'."""
++    page.goto(LOGIN_URL)
++    page.locator("input[type=password]").first.wait_for(timeout=30000)
++    page.locator("input:not([type=password]):not([type=hidden]):not([type=checkbox])").first.fill(user)
++    page.locator("input[type=password]").first.fill(password)
++    try:
++        button = _by_text(page, "Log In")
++    except LookupError:
++        button = _by_text(page, "Login")
++    _click(button, "Log In")
++    page.wait_for_load_state("networkidle")
++    if page.get_by_text(re.compile(r"^\s*CHAMPS\s*$", re.I)).count():
++        return "ok"
++    text = _page_text(page)
++    if MFA_TEXT.search(text) and not page.locator("input[type=password]").count():
++        return "mfa"
++    if page.locator("input[type=password]").count() or LOGIN_FAILED_TEXT.search(text):
++        return "bad_login"
++    return "ok"
++
++
++def open_champs(page) -> None:
++    """MiLogin home -> CHAMPS -> terms -> Launch service (the caregiver agreed on the MSA form)."""
++    link = page.locator("a:has-text('CHAMPS'), button:has-text('CHAMPS')")
++    _click(link.first if link.count() else _by_text(page, "CHAMPS"), "CHAMPS")
++    page.wait_for_load_state("networkidle")
++    box = page.get_by_label(re.compile(r"agree to the terms", re.I))
++    if box.count() and not box.first.is_checked():
++        box.first.check()
++    for label in ("Launch service", "Acknowledge/Agree"):
++        if page.get_by_text(re.compile(rf"^\s*{re.escape(label)}\s*$", re.I)).count():
++            _go(page, label)
++
++
++def read_provider_id(page) -> str | None:
++    """Landing shape (a): a profile selector 'NAME 7digits ATI'. Select Atypical Access -> Go and read the header."""
++    selects = page.locator("select:visible")
++    options = " | ".join(o for s in selects.all() for o in s.locator("option").all_inner_texts())
++    pid = provider_id_from(options)
++    if pid is None:
++        return None
++    for sel in selects.all():
++        atypical = next((o for o in sel.locator("option").all_inner_texts() if re.search(r"atypical access", o, re.I)), None)
++        if atypical:
++            sel.select_option(label=atypical.strip())
++    if page.get_by_text(re.compile(r"^\s*Go\s*$", re.I)).count():
++        _go(page, "Go")
++    return provider_id_from(_page_text(page)) or pid
++
++
++def track_application(page, acct: dict, application_id: str) -> tuple[str, str]:
++    """Landing shape (b): Track Application -> Application ID -> Next -> SSN, DOB, zip -> Submit -> read the box."""
++    _go(page, "Track Application")
++    page.get_by_label(re.compile(r"application id", re.I)).first.fill(application_id)
++    _go(page, "Next")
++    page.get_by_label(re.compile(r"social security", re.I)).first.fill(re.sub(r"\D", "", str(acct["ssn"])))
++    page.get_by_label(re.compile(r"date of birth", re.I)).first.fill(str(acct["dob"]))
++    page.get_by_label(re.compile(r"zip", re.I)).first.fill(str(acct["zip"]))
++    _go(page, "Submit", extra=(TRACK_SUBMIT,))
++    return classify_tracking_message(_page_text(page))
++
++
++def check_caregiver(browser, row: dict, acct: dict) -> dict:
++    """One caregiver, in a fresh browser context (no cookies shared). Never raises."""
++    context = browser.new_context()
++    page = context.new_page()
++    result: dict = {"outcome": "error"}
++    try:
++        state = login(page, acct["user"], acct["password"])
++        if state == "mfa":
++            return {"outcome": "mfa"}
++        if state == "bad_login":
++            return {"outcome": "issue", "issue": "login_failed",
++                    "message": "MiLogin rejected the saved user ID / password — update the caregiver's login."}
++        open_champs(page)
++        pid = read_provider_id(page)
++        if pid:
++            return {"outcome": "found", "provider_id": pid}
++        app_id = row.get("application_id") or ""
++        if app_id and all(acct.get(k) for k in ("ssn", "dob", "zip")):
++            issue, message = track_application(page, acct, app_id)
++            if issue:
++                return {"outcome": "issue", "issue": issue, "message": message}
++        return {"outcome": "waiting"}
++    except ForbiddenAction:
++        raise
++    except Exception as e:  # noqa: BLE001 - one caregiver must not stop the run
++        log.warning("[champs] check failed (%s)", type(e).__name__)
++        return result
++    finally:
++        context.close()
++
++
++# ---- entry points -------------------------------------------------------------------------------
++
++def sync_champs(cfg: dict, slack_post=None, only: list[str] | None = None, headless: bool = True) -> dict:
++    raw = cfg.get("CHAMPS_ACCOUNTS") or os.environ.get("CHAMPS_ACCOUNTS")
++    accounts, entries = parse_accounts(raw), parse_entries(raw)
++    if not accounts and not _software(cfg)[0]:
++        log.warning("[champs] no software API and no CHAMPS_ACCOUNTS; skipping.")
++        return {"skipped": "no credentials"}
++
++    from agents.datasource import load_table
++    from agents.writeback import write_record
++
++    rows = load_table("champs_status", cfg)
++    due = due_caregivers(rows, accounts)
++    if only:
++        wanted = {n.lower() for n in only}
++        due = [r for r in due if r["caregiver_name"].lower() in wanted]
++    summary = {"checked": 0, "found": 0, "issues": 0, "waiting": 0, "mfa": 0, "errors": 0, "no_login": 0}
++    if not due:
++        log.info("[champs] nobody due for a CHAMPS check today.")
++        return summary
++
++    from playwright.sync_api import sync_playwright
++    today = dt.date.today().isoformat()
++    with sync_playwright() as p:
++        browser = p.chromium.launch(headless=headless)
++        try:
++            for i, row in enumerate(due):
++                if i:
++                    time.sleep(PAUSE_SECONDS)
++                name = row["caregiver_name"]
++                acct = resolve_account(cfg, row, accounts, entries)
++                if acct is None:
++                    summary["no_login"] += 1
++                    continue
++                res = check_caregiver(browser, row, acct)
++                summary["checked"] += 1
++                if res["outcome"] == "found":
++                    summary["found"] += 1
++                    write_record("champs_status", name, {"provider_id": res["provider_id"], "champs_status": "active", "checked": today,
++                                                         **({"caregiver_id": row["caregiver_id"]} if row.get("caregiver_id") else {})},
++                                 cfg, agent=AGENT_CODE)
++                elif res["outcome"] == "issue":
++                    summary["issues"] += 1
++                    write_record("champs_status", name, {"issue": res["issue"], "message": res["message"], "checked": today,
++                                                         **({"application_id": row["application_id"]} if row.get("application_id") else {}),
++                                                         **({"caregiver_id": row["caregiver_id"]} if row.get("caregiver_id") else {})},
++                                 cfg, agent=AGENT_CODE)
++                elif res["outcome"] == "mfa":
++                    summary["mfa"] += 1
++                elif res["outcome"] == "waiting":
++                    summary["waiting"] += 1
++                else:
++                    summary["errors"] += 1
++        finally:
++            browser.close()
++
++    log.info("[champs] done: %s", summary)
++    if slack_post:   # counts only — no names (PHI) in Slack
++        slack_post(cfg, f"CHAMPS check: {summary['checked']} caregiver(s) looked at — {summary['found']} Provider ID(s) found, "
++                        f"{summary['issues']} need a person, {summary['waiting']} still waiting, {summary['mfa']} blocked by MiLogin MFA, "
++                        f"{summary['errors']} error(s), {summary['no_login']} without a login on file.")
++    return summary
++
++
++def discover(cfg: dict) -> dict:
++    """One-time calibration with the FIRST saved login: log in, open CHAMPS, save a screenshot + the names of the
++    buttons / links / selects / inputs of each page to a root-only folder. Contains PHI — delete the folder after."""
++    from playwright.sync_api import sync_playwright
++    accounts = parse_accounts(cfg.get("CHAMPS_ACCOUNTS") or os.environ.get("CHAMPS_ACCOUNTS"))
++    acct = next(iter(accounts.values()), None)
++    if acct is None:        # no secret login: use the first caregiver whose chart holds one
++        from agents.datasource import load_table
++        row = next((r for r in load_table("champs_status", cfg) if str(r.get("has_login", "")).strip().lower() == "yes"), None)
++        acct = fetch_login(cfg, row.get("caregiver_id")) if row else None
++    if not acct:
++        return {"skipped": "no credentials"}
++    os.makedirs(DISCOVER_DIR, mode=0o700, exist_ok=True)
++    out: dict = {}
++
++    def snap(page, tag):
++        page.screenshot(path=os.path.join(DISCOVER_DIR, f"{tag}.png"), full_page=True)
++        out[tag] = {
++            "buttons": page.get_by_role("button").all_inner_texts()[:40],
++            "links": page.get_by_role("link").all_inner_texts()[:40],
++            "selects": [s.locator("option").all_inner_texts()[:8] for s in page.locator("select:visible").all()],
++            "inputs": [f"{i.get_attribute('type')}:{i.get_attribute('name') or i.get_attribute('placeholder') or ''}"
++                       for i in page.locator("input:visible").all()][:30],
++        }
++
++    with sync_playwright() as p:
++        browser = p.chromium.launch(headless=True)
++        page = browser.new_context().new_page()
++        try:
++            state = login(page, acct["user"], acct["password"])
++            snap(page, f"1_after_login_{state}")
++            if state == "ok":
++                open_champs(page)
++                snap(page, "2_champs_landing")
++        finally:
++            browser.close()
++    log.info("[champs] discover saved to %s: %s", DISCOVER_DIR, out)
++    return out
+diff --git a/orchestrator.py b/orchestrator.py
+index a1456a3..68607bc 100644
+--- a/orchestrator.py
++++ b/orchestrator.py
+@@ -739,6 +739,14 @@ def main() -> None:
+     elif mode == "compass-discover":
+         from agents.compass_portal import discover
+         discover(cfg)
++    elif mode == "champs-portal":
++        # DH-06: look in each caregiver's CHAMPS account for the issued Provider ID (read-only on the portal)
++        from agents.champs_portal import sync_champs
++        out = sync_champs(cfg, slack_post)
++        log.info("CHAMPS portal summary: %s", json.dumps(out))
++    elif mode == "champs-portal-discover":
++        from agents.champs_portal import discover
++        discover(cfg)
+     elif mode == "selftest":
+         from agents.selftest import run_selftest_chain
+         out = run_selftest_chain(cfg, slack_post)
+diff --git a/tests/test_champs_portal.py b/tests/test_champs_portal.py
+new file mode 100644
+index 0000000..f58ab9a
+--- /dev/null
++++ b/tests/test_champs_portal.py
+@@ -0,0 +1,342 @@
++"""
++Tests for agents/champs_portal.py (DH-06) against a LOCAL IMITATION of MiLogin + CHAMPS — nothing here
++touches the real portal, real people or real credentials.
++
++    python tests/test_champs_portal.py          (needs: pip install playwright requests; playwright install chromium)
++
++The imitation follows the State's "Home Help Individual Provider" instructions and Ali's videos: MiLogin login,
++CHAMPS tile, terms + "Launch service", then either a profile selector with the Provider ID ("NAME 7digits ATI"
++-> Atypical Access -> Go) or "New Enrollment / Track Application" (Application ID -> Next -> SSN, DOB, zip ->
++Submit -> status box). It also plants TRAPS (New Enrollment, Manage Provider Information, Log out): a single
++click on any of them fails the run.
++"""
++
++from __future__ import annotations
++
++import datetime as dt
++import json
++import os
++import sys
++import threading
++import unittest
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from urllib.parse import parse_qs, urlparse
++
++sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++from agents import champs_portal as cp  # noqa: E402
++
++SSN, DOB, ZIP = "123456789", "03/14/1990", "48201"
++
++USERS = {   # user id -> (password, display name, kind)
++    "done.dora": ("pw-dora", "DONE DORA", "provider"),
++    "wait.walt": ("pw-walt", "WAIT WALT", "waiting"),
++    "info.ivy": ("pw-ivy", "INFO IVY", "info"),
++    "bad.bob": ("the-real-password", "BAD BOB", "waiting"),
++    "mfa.max": ("pw-max", "MFA MAX", "mfa"),
++    "fresh.fran": ("pw-fran", "FRESH FRAN", "waiting"),
++}
++TRACK_MESSAGES = {
++    "waiting": "Your application is currently being reviewed by Provider Enrollment.",
++    "info": "Your application requires additional information. Please check your email you have on file with us for any outstanding information as requested.",
++}
++
++
++class Portal(BaseHTTPRequestHandler):
++    traps: list[str] = []
++    seen_track_inputs: list[dict] = []
++
++    def log_message(self, *a):  # quiet
++        pass
++
++    def _send(self, body: str, status=200, headers=None):
++        data = body.encode()
++        self.send_response(status)
++        self.send_header("Content-Type", "text/html; charset=utf-8")
++        self.send_header("Content-Length", str(len(data)))
++        for k, v in (headers or {}).items():
++            self.send_header(k, v)
++        self.end_headers()
++        self.wfile.write(data)
++
++    def _user(self):
++        for part in (self.headers.get("Cookie") or "").split(";"):
++            if part.strip().startswith("u="):
++                return part.strip()[2:]
++        return None
++
++    def _form(self):
++        length = int(self.headers.get("Content-Length") or 0)
++        return {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
++
++    def do_GET(self):
++        path = urlparse(self.path).path
++        user = self._user()
++        kind = USERS.get(user, (None, None, None))[2]
++        name = USERS.get(user, (None, "", None))[1]
++        if path == "/":
++            return self._send(self.login_page())
++        if path == "/welcome":
++            return self._send(f"<h1>Welcome {name}</h1><a href='/terms'>CHAMPS</a> <a href='/trap?x=logout'>Log out</a>")
++        if path == "/mfa":
++            return self._send("<p>Enter the passcode sent to your phone.</p><input name='code'><button>Confirm Passcode</button>")
++        if path == "/terms":
++            return self._send("""<label><input type=checkbox id=agree onclick="document.getElementById('go').disabled=!this.checked">
++                I agree to the Terms &amp; Conditions</label><br>
++                <button id=go disabled onclick="location='/champs'">Launch service</button> <a href='/welcome'>Back to Home</a>""")
++        if path == "/champs":
++            if kind == "provider":
++                return self._send(f"""<p>{name} 6163203 ATI</p>
++                    <select id=p><option>{name} 6163203 ATI</option></select>
++                    <select id=prof><option>Select Profile</option><option>Atypical Access</option></select>
++                    <button onclick="if(document.getElementById('prof').value==='Atypical Access')location='/champs/home'">Go</button>""")
++            return self._send("<h2>CHAMPS Provider Portal</h2><a href='/trap?x=new-enrollment'>New Enrollment</a> <a href='/track'>Track Application</a>")
++        if path == "/champs/home":
++            return self._send(f"<div>Provider ID: 6163203 &nbsp; Name: {name}</div><a href='/trap?x=manage-provider'>Manage Provider Information</a>")
++        if path == "/track":
++            return self._send("<form method=post action='/track'><label>Application ID <input name=app></label><button type=submit>Next</button></form>")
++        if path == "/trap":
++            Portal.traps.append(urlparse(self.path).query)
++            return self._send("<p>trap</p>")
++        self._send("not found", 404)
++
++    def do_POST(self):
++        path = urlparse(self.path).path
++        form = self._form()
++        if path == "/login":
++            user = form.get("userid", "")
++            if user in USERS and USERS[user][0] == form.get("pw"):
++                dest = "/mfa" if USERS[user][2] == "mfa" else "/welcome"
++                return self._send("", 302, {"Location": dest, "Set-Cookie": f"u={user}; Path=/"})
++            return self._send(self.login_page("Invalid User ID or password. Try again."))
++        if path == "/track":
++            return self._send("""<form method=post action='/track2'><label>Social Security Number <input name=ssn></label>
++                <label>Date of Birth <input name=dob></label><label>Home Zip Code <input name=zip></label>
++                <button type=submit>Submit</button></form><button onclick="location='/trap?x=submit-application'">Submit Application</button>""")
++        if path == "/track2":
++            Portal.seen_track_inputs.append(form)
++            kind = USERS.get(self._user(), (None, None, "waiting"))[2]
++            ok = (form.get("ssn"), form.get("dob"), form.get("zip")) == (SSN, DOB, ZIP)
++            return self._send(f"<div class='msg'>{TRACK_MESSAGES.get(kind, TRACK_MESSAGES['waiting']) if ok else 'The details do not match.'}</div>")
++        self._send("not found", 404)
++
++    @staticmethod
++    def login_page(error=""):
++        return f"""<h1>MiLogin for Business</h1><p>{error}</p><form method=post action='/login'>
++            <label>User ID <input name=userid></label><label>Password <input type=password name=pw></label>
++            <button type=submit>Log In</button></form>"""
++
++
++class SoftwareApi(BaseHTTPRequestHandler):
++    rows: list[dict] = []
++    writes: list[dict] = []
++    logins: dict[str, dict] = {}              # caregiver id -> the chart's login (GET /champs-login/{id})
++    login_calls: list[tuple] = []
++
++    def log_message(self, *a):
++        pass
++
++    def do_GET(self):
++        if "/champs-login/" in self.path:
++            cid = self.path.rsplit("/", 1)[-1]
++            SoftwareApi.login_calls.append((cid, self.headers.get("Authorization")))
++            found = SoftwareApi.logins.get(cid)
++            body = json.dumps(found or {"message": "No CHAMPS login on file for this caregiver."}).encode()
++            self.send_response(200 if found else 404)
++            self.send_header("Content-Type", "application/json")
++            self.send_header("Content-Length", str(len(body)))
++            self.end_headers()
++            self.wfile.write(body)
++            return
++        body = json.dumps({"rows": SoftwareApi.rows}).encode()
++        self.send_response(200)
++        self.send_header("Content-Type", "application/json")
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++
++    def do_POST(self):
++        payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
++        SoftwareApi.writes.append({"table": self.path.rsplit("/", 1)[-1], **payload})
++        self.send_response(201)
++        self.send_header("Content-Length", "2")
++        self.end_headers()
++        self.wfile.write(b"{}")
++
++
++def serve(handler):
++    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    return server
++
++
++class PureLogic(unittest.TestCase):
++    def test_provider_id_from_profile_and_header_but_never_a_phone_number(self):
++        self.assertEqual(cp.provider_id_from("CAMPBELL MARKEYZE 6163203 ATI"), "6163203")
++        self.assertEqual(cp.provider_id_from("Provider ID: 6163203   Name: Campbell"), "6163203")
++        self.assertIsNone(cp.provider_id_from("Call the helpline 8009794662 or 5865551234"))
++        self.assertIsNone(cp.provider_id_from(""))
++
++    def test_tracking_message_classes(self):
++        self.assertEqual(cp.classify_tracking_message(TRACK_MESSAGES["info"])[0], "additional_information_required")
++        self.assertEqual(cp.classify_tracking_message("You have not completed and submitted the application")[0], "application_not_submitted")
++        self.assertEqual(cp.classify_tracking_message(TRACK_MESSAGES["waiting"]), ("", ""))
++
++    def test_clicks_outside_the_allow_list_are_refused(self):
++        class Dummy:
++            clicked = False
++
++            def click(self):
++                Dummy.clicked = True
++        for label in ("New Enrollment", "Manage Provider Information", "Submit Application", "Submit Modification Request for Review",
++                      "Save", "Add", "Finish", "Undo Update", "Log out", "Change password", "Submit"):
++            with self.assertRaises(cp.ForbiddenAction, msg=label):
++                cp._click(Dummy(), label)
++        self.assertFalse(Dummy.clicked)
++        cp._click(Dummy(), "Log In")
++        self.assertTrue(Dummy.clicked)
++        cp._click(Dummy(), "Submit", extra=(cp.TRACK_SUBMIT,))     # only the Track Application form passes it
++
++    def test_who_is_due(self):
++        today = dt.date(2026, 10, 4)
++        accts = cp.parse_accounts(json.dumps({"A One": {"user": "a", "password": "p"}, "B Two": {"user": "b", "password": "p"},
++                                              "C Three": {"user": "c", "password": "p"}, "No Pass": {"user": "x"}}))
++        self.assertNotIn("no pass", accts)
++        rows = [
++            {"caregiver_name": "A One", "champs_status": "submitted", "submitted_date": "2026-09-20", "application_id": "1"},
++            {"caregiver_name": "A One", "champs_status": "active"},
++            {"caregiver_name": "B Two", "champs_status": "submitted", "submitted_date": "2026-10-04", "application_id": "2"},   # too early
++            {"caregiver_name": "C Three", "champs_status": "none"},                                                              # never started
++            {"caregiver_name": "D Four", "champs_status": "submitted", "submitted_date": "2026-09-01"},                          # no login
++            {"caregiver_name": "A One", "champs_status": "denied"},                                                              # a person's job
++            {"caregiver_name": "A One", "champs_status": "in_progress", "application_id": "9"},                                    # not submitted yet
++        ]
++        self.assertEqual([r["caregiver_name"] for r in cp.due_caregivers(rows, accts, today)], ["A One"])
++
++
++class EndToEnd(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.portal, cls.api = serve(Portal), serve(SoftwareApi)
++        cp.LOGIN_URL = f"http://127.0.0.1:{cls.portal.server_port}/"
++        cp.PAUSE_SECONDS = 0
++
++    @classmethod
++    def tearDownClass(cls):
++        cls.portal.shutdown()
++        cls.api.shutdown()
++
++    def run_agent(self):
++        today = dt.date.today().isoformat()
++        Portal.traps.clear()
++        Portal.seen_track_inputs.clear()
++        SoftwareApi.writes.clear()
++        SoftwareApi.rows = [
++            {"caregiver_id": "11", "caregiver_name": "Dora Done", "champs_status": "submitted", "submitted_date": "2026-09-20", "application_id": "A1"},
++            {"caregiver_id": "12", "caregiver_name": "Walt Wait", "champs_status": "in_review", "submitted_date": "2026-09-22", "application_id": "A2"},
++            {"caregiver_id": "13", "caregiver_name": "Ivy Info", "champs_status": "submitted", "submitted_date": "2026-09-23", "application_id": "A3"},
++            {"caregiver_id": "14", "caregiver_name": "Bob Bad", "champs_status": "submitted", "submitted_date": "2026-09-24", "application_id": "A4"},
++            {"caregiver_id": "15", "caregiver_name": "Max Mfa", "champs_status": "submitted", "submitted_date": "2026-09-25", "application_id": "A5"},
++            {"caregiver_id": "16", "caregiver_name": "Fran Fresh", "champs_status": "submitted", "submitted_date": today, "application_id": "A6"},
++            {"caregiver_id": "17", "caregiver_name": "Old Active", "champs_status": "active", "provider_id": "7777777"},
++            {"caregiver_id": "18", "caregiver_name": "Nina NoLogin", "champs_status": "submitted", "submitted_date": "2026-09-01", "application_id": "A7"},
++            {"caregiver_id": "19", "caregiver_name": "Nan None", "champs_status": "none"},
++        ]
++        tracking = {"ssn": SSN, "dob": DOB, "zip": ZIP}
++        accounts = {
++            "Dora Done": {"user": "done.dora", "password": "pw-dora"},                                  # no tracking details: not needed
++            "Walt Wait": {"user": "wait.walt", "password": "pw-walt", **tracking},
++            "Ivy Info": {"user": "info.ivy", "password": "pw-ivy", **tracking},
++            "Bob Bad": {"user": "bad.bob", "password": "an-old-password"},
++            "Max Mfa": {"user": "mfa.max", "password": "pw-max"},
++            "Fran Fresh": {"user": "fresh.fran", "password": "pw-fran"},
++            "Old Active": {"user": "x", "password": "y"},
++            "Nan None": {"user": "x", "password": "y"},
++        }
++        said = []
++        cfg = {"SOFTWARE_API_URL": f"http://127.0.0.1:{self.api.server_port}", "SOFTWARE_API_KEY": "k", "CHAMPS_ACCOUNTS": json.dumps(accounts)}
++        summary = cp.sync_champs(cfg, lambda c, text: said.append(text))
++        return summary, {w["key"]: w for w in SoftwareApi.writes}, said
++
++    def test_a_full_run(self):
++        summary, writes, said = self.run_agent()
++
++        self.assertEqual(summary, {"checked": 5, "found": 1, "issues": 2, "waiting": 1, "mfa": 1, "errors": 0, "no_login": 0})
++
++        # Provider ID found -> reported for approval (the software never applies it on its own).
++        self.assertEqual({k: writes["Dora Done"][k] for k in ("table", "agent", "provider_id", "champs_status", "caregiver_id")},
++                         {"table": "champs_status", "agent": "DH-06", "provider_id": "6163203", "champs_status": "active", "caregiver_id": "11"})
++        # A problem only a person can fix.
++        self.assertEqual(writes["Ivy Info"]["issue"], "additional_information_required")
++        self.assertIn("additional information", writes["Ivy Info"]["message"])
++        self.assertEqual(writes["Ivy Info"]["application_id"], "A3")
++        self.assertEqual(writes["Bob Bad"]["issue"], "login_failed")
++        # Still waiting / blocked by MFA / too early / never started / no login / already active: nothing is written.
++        self.assertEqual(sorted(writes), ["Bob Bad", "Dora Done", "Ivy Info"])
++
++        # Track Application was typed digits-only, and only for those with the details.
++        self.assertEqual(len(Portal.seen_track_inputs), 2)
++        self.assertTrue(all(i["ssn"] == SSN for i in Portal.seen_track_inputs))
++
++        # The agent only looked: not one trap (New Enrollment, Manage Provider, Submit Application, Log out) was touched.
++        self.assertEqual(Portal.traps, [])
++
++        # No secret or SSN reaches the software or Slack; Slack gets counts, not names.
++        blob = json.dumps(SoftwareApi.writes) + " ".join(said)
++        for secret in (SSN, "pw-dora", "pw-ivy", "an-old-password", "the-real-password"):
++            self.assertNotIn(secret, blob)
++        for name in ("Dora", "Ivy", "Bob"):
++            self.assertNotIn(name, " ".join(said))
++        self.assertEqual(len(said), 1)
++
++    def test_logins_come_from_the_software_chart_one_caregiver_at_a_time(self):
++        Portal.traps.clear()
++        Portal.seen_track_inputs.clear()
++        SoftwareApi.writes.clear()
++        SoftwareApi.login_calls.clear()
++        SoftwareApi.logins = {"11": {"user": "done.dora", "password": "pw-dora", "email": "dora@example.com"},
++                              "13": {"user": "info.ivy", "password": "pw-ivy"}}
++        base = {"champs_status": "submitted", "submitted_date": "2026-09-20"}
++        SoftwareApi.rows = [
++            {**base, "caregiver_id": "11", "caregiver_name": "Dora Done", "application_id": "A1", "has_login": "yes"},
++            {**base, "caregiver_id": "13", "caregiver_name": "Ivy Info", "application_id": "A3", "has_login": "yes"},
++            {**base, "caregiver_id": "20", "caregiver_name": "Ghost Gone", "application_id": "A9", "has_login": "yes"},   # chart said yes, endpoint has none
++            {**base, "caregiver_id": "21", "caregiver_name": "Nolo Login", "application_id": "A8", "has_login": "no"},    # nothing to sign in with
++        ]
++        said = []
++        # The secret now only carries extras the software does not hold — no user, no password.
++        cfg = {"SOFTWARE_API_URL": f"http://127.0.0.1:{self.api.server_port}", "SOFTWARE_API_KEY": "k",
++               "CHAMPS_ACCOUNTS": json.dumps({"Ivy Info": {"ssn": SSN, "dob": DOB, "zip": ZIP}})}
++        summary = cp.sync_champs(cfg, lambda c, text: said.append(text))
++
++        self.assertEqual(summary, {"checked": 2, "found": 1, "issues": 1, "waiting": 0, "mfa": 0, "errors": 0, "no_login": 1})
++        self.assertEqual([c for c, _ in SoftwareApi.login_calls], ["11", "13", "20"])            # never for "no", one at a time
++        self.assertTrue(all(auth == "Bearer k" for _, auth in SoftwareApi.login_calls))
++        writes = {w["key"]: w for w in SoftwareApi.writes}
++        self.assertEqual(writes["Dora Done"]["provider_id"], "6163203")
++        self.assertEqual(writes["Ivy Info"]["issue"], "additional_information_required")        # Track Application used the secret's extras
++        self.assertEqual(len(Portal.seen_track_inputs), 1)
++        self.assertEqual(Portal.traps, [])
++        blob = json.dumps(SoftwareApi.writes) + " ".join(said)
++        for secret in (SSN, "pw-dora", "pw-ivy"):
++            self.assertNotIn(secret, blob)
++        self.assertIn("1 without a login on file", said[0])
++
++    def test_a_secret_login_is_still_the_fallback_when_the_chart_has_none(self):
++        SoftwareApi.writes.clear()
++        SoftwareApi.login_calls.clear()
++        SoftwareApi.logins = {}
++        SoftwareApi.rows = [{"champs_status": "submitted", "submitted_date": "2026-09-20", "caregiver_id": "11",
++                             "caregiver_name": "Dora Done", "application_id": "A1", "has_login": "no"}]
++        cfg = {"SOFTWARE_API_URL": f"http://127.0.0.1:{self.api.server_port}", "SOFTWARE_API_KEY": "k",
++               "CHAMPS_ACCOUNTS": json.dumps({"Dora Done": {"user": "done.dora", "password": "pw-dora"}})}
++        summary = cp.sync_champs(cfg)
++        self.assertEqual((summary["found"], summary["no_login"]), (1, 0))
++        self.assertEqual(SoftwareApi.login_calls, [])                                           # chart said no: the endpoint is not even asked
++
++    def test_nothing_runs_without_accounts(self):
++        self.assertEqual(cp.sync_champs({}), {"skipped": "no credentials"})
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)

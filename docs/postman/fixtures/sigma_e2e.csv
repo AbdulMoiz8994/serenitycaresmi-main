@@ -1,0 +1,2 @@
+check_eft_no,check_eft_date,document_id,check_eft_amount,vendor_code,vendor_name,invoice_number,client_name,svc_start,svc_end,line_amount,gross_amount
+PMLOCAL-PM-20261010052035,9/28/2026,EFT LOCAL-PM-20261010052035,123.45,VS000PM,Postman Agency,LOCAL-PM-20261010052035-01,POSTMAN E2E LOCAL-PM-20261010052035,8/1/2026,8/31/2026,123.45,123.45

@@ -1,0 +1,8 @@
+Prior Authorization
+Authorization Number: DY251216154146
+Service Code: T1019
+Service Code description: PERSONAL CARE SERVICES
+Start Date: 04/01/2026
+End Date: 09/30/2026
+Units: 96
+Frequency: Weekly

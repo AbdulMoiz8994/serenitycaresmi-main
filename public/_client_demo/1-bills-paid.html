@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>1 — Bills → Paid</title>
+  <link rel="stylesheet" href="/serenitycaresmi-theme.css">
+  <style>
+    body { margin: 0; background: #F4F7F5; font-family: "Instrument Sans", system-ui, sans-serif; }
+    .demo-banner { background: #C94A9A; color: #FBF3E3; padding: 10px 18px; font-size: 13px; font-weight: 600; }
+    .demo-banner span { opacity: .85; font-weight: 500; margin-left: 8px; }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 22px 20px 40px; }
+    .callout { margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: #FFF8E8; border: 1px solid #E8D5A8; color: #6B4A0A; font-size: 13.5px; line-height: 1.45; }
+    .callout b { color: #3a2a06; }
+    .hl-box { outline: 3px solid #6ECED9; outline-offset: 3px; border-radius: 14px; }
+    .hl-tab { box-shadow: 0 0 0 3px #6ECED9; }
+    .bb-tabs a { text-decoration: none; padding: 6px 12px; border-radius: 999px; background: #fff; border: 1px solid #D3DED8; color: #54655F; font-size: 12.5px; font-weight: 600; }
+    .bb-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .bb-tabs a.on { background: #C94A9A; color: #fff; border-color: #C94A9A; }
+  </style>
+</head>
+<body>
+  <div class="demo-banner">Client guide — where Sigma data appears <span>Screen 1 of 4 · Sample UI (not live PHI)</span></div>
+  <div class="wrap bb">
+    <div class="callout"><b>Matched payments:</b> Billing &amp; Claims → <b>Bills</b> → filter <b>Paid</b>. After Wednesday import (API or CSV), matched DHS bills show here as Paid in full.</div>
+    <div class="bb-head">
+      <div class="bb-titlewrap">
+        <h1 class="vx-h1" style="font-family:Sora,system-ui;font-size:28px;margin:0;">Billing &amp; Claims</h1>
+        <p class="bb-sub">Build, send, and track every bill</p>
+      </div>
+      <div class="bb-acts">
+        <button type="button" class="bb-btn">Export</button>
+        <button type="button" class="bb-btn">Import Sigma report</button>
+        <button type="button" class="bb-btn bb-money">Generate &amp; submit</button>
+      </div>
+    </div>
+    <nav class="bb-views">
+      <a href="#" class="on"><b>Bills</b><small>Build, send, track each bill</small></a>
+      <a href="#"><b>Payments</b><small>What came back vs what we billed</small></a>
+      <a href="#"><b>Deposits</b><small>Confirm the money hit the bank</small></a>
+    </nav>
+    <div class="bb-tabs">
+      <a href="#">All <span>42</span></a>
+      <a href="#">Awaiting payment <span>11</span></a>
+      <a href="#" class="on hl-tab">Paid <span>8</span></a>
+      <a href="#">Ready to send <span>3</span></a>
+    </div>
+    <section class="bb-list hl-box">
+      <div class="bb-lh">
+        <h2>Paid · September 2026 · DHS</h2>
+        <p>These bills were matched from the Wednesday Sigma remittance (API or CSV import).</p>
+      </div>
+      <div class="bb-tw">
+        <table class="bb-t">
+          <thead><tr><th>Client</th><th>Hours → billed</th><th>Amount</th><th>Status</th><th class="r">Next step</th></tr></thead>
+          <tbody>
+            <tr class="row">
+              <td><div class="nm"><b>Sample Client A</b><span><em class="pg dhs">DHS Home Help</em> Sep 2026</span></div></td>
+              <td><div class="hr"><b>86 hrs</b><span>Hourly · $18.56</span></div></td>
+              <td><div class="am"><b>$1,596.38</b><span>ASHA04728994-01</span></div></td>
+              <td><span class="st g">Paid in full</span><small class="sub">EFT 491 260001035963 · Sigma</small></td>
+              <td class="r"><button type="button" class="bb-btn sm">View</button></td>
+            </tr>
+            <tr class="row">
+              <td><div class="nm"><b>Sample Client B</b><span><em class="pg dhs">DHS Home Help</em> Sep 2026</span></div></td>
+              <td><div class="hr"><b>72 hrs</b><span>Hourly · $18.56</span></div></td>
+              <td><div class="am"><b>$1,336.32</b><span>ASHA04728994-02</span></div></td>
+              <td><span class="st g">Paid in full</span><small class="sub">EFT 491 260001035963 · Sigma</small></td>
+              <td class="r"><button type="button" class="bb-btn sm">View</button></td>
+            </tr>
+            <tr class="row">
+              <td><div class="nm"><b>Sample Client C</b><span><em class="pg dhs">DHS Home Help</em> Sep 2026</span></div></td>
+              <td><div class="hr"><b>64 hrs</b><span>Hourly · $18.56</span></div></td>
+              <td><div class="am"><b>$1,187.84</b><span>ASHA04728994-03</span></div></td>
+              <td><span class="st g">Paid in full</span><small class="sub">EFT 491 260001035963 · Sigma</small></td>
+              <td class="r"><button type="button" class="bb-btn sm">View</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

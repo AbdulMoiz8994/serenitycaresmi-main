@@ -1,0 +1,21 @@
+{
+  "info": {
+    "name": "Sigma Import API (legacy alias)",
+    "description": "Deprecated path — use **02_Sigma_Import_API.postman_collection.json** with environment **Valora Local Runtime**.\n\nSee docs/postman/README.md",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "→ Open 02_Sigma_Import_API instead",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/billing/sigma/statements",
+        "description": "This file is kept so old links still resolve. Import 02_Sigma_Import_API.postman_collection.json."
+      }
+    }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "http://valoracares.test/api" }
+  ]
+}

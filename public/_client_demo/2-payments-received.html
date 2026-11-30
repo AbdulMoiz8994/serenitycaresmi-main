@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>2 — Payments → Paid in full</title>
+  <link rel="stylesheet" href="/serenitycaresmi-theme.css">
+  <style>
+    body { margin: 0; background: #F4F7F5; font-family: "Instrument Sans", system-ui, sans-serif; }
+    .demo-banner { background: #C94A9A; color: #FBF3E3; padding: 10px 18px; font-size: 13px; font-weight: 600; }
+    .demo-banner span { opacity: .85; font-weight: 500; margin-left: 8px; }
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 22px 20px 40px; }
+    .callout { margin: 0 0 14px; padding: 12px 14px; border-radius: 12px; background: #FFF8E8; border: 1px solid #E8D5A8; color: #6B4A0A; font-size: 13.5px; line-height: 1.45; }
+    .callout b { color: #3a2a06; }
+    .hl-box { outline: 3px solid #6ECED9; outline-offset: 3px; border-radius: 14px; }
+  </style>
+</head>
+<body>
+  <div class="demo-banner">Client guide — where Sigma data appears <span>Screen 2 of 4 · Sample UI (not live PHI)</span></div>
+  <div class="wrap bb">
+    <div class="callout"><b>Also confirm here:</b> Billing &amp; Claims → <b>Payments</b> → <b>Paid in full</b>. The Sigma Portal card shows last import time.</div>
+    <div class="bb-head">
+      <div class="bb-titlewrap">
+        <h1 class="vx-h1" style="font-family:Sora,system-ui;font-size:28px;margin:0;">Billing &amp; Claims</h1>
+        <p class="bb-sub">What came back vs what we billed</p>
+      </div>
+      <div class="bb-acts"><button type="button" class="bb-btn">Import Sigma report</button></div>
+    </div>
+    <nav class="bb-views">
+      <a href="#"><b>Bills</b><small>Build, send, track each bill</small></a>
+      <a href="#" class="on"><b>Payments <span class="c r">2 to match</span></b><small>What came back vs what we billed</small></a>
+      <a href="#"><b>Deposits</b><small>Confirm the money hit the bank</small></a>
+    </nav>
+    <div class="bb-srcs">
+      <div class="src"><i></i><div><b>Claim.MD · EOBs sync automatically</b><span>MICH / ICO and DAAA payments post on their own</span></div></div>
+      <div class="src hl-box"><i></i><div><b>Sigma Portal · reports imported by the agent</b><span>DHS remittances matched to bills · last import Wed 3:14 PM</span></div><button type="button" class="bb-btn sm">Import report</button></div>
+      <a class="src warn" href="#"><i></i><div><b>2 couldn't be matched</b><span>Review and pick the right bill</span></div></a>
+    </div>
+    <div class="bb-tiles">
+      <div class="tile t-b"><span>Billed</span><b>$42,180</b><small>28 bills</small></div>
+      <a class="tile t-g on hl-box" href="#"><span>Received</span><b>$7,931</b><small>8 paid in full</small></a>
+      <div class="tile t-o"><span>Not yet paid</span><b>$31,410</b><small>18 bills awaiting</small></div>
+      <a class="tile t-r" href="#"><span>Underpaid</span><b>$0</b><small>0 short</small></a>
+      <a class="tile t-a" href="#"><span>Overpaid</span><b>+$0</b><small>0 over</small></a>
+    </div>
+    <div class="bb-pfil">
+      <div class="bb-seg">
+        <a href="#">Couldn't match <span class="c r">2</span></a>
+        <a href="#">Underpaid <span class="c">0</span></a>
+        <a href="#">Overpaid <span class="c">0</span></a>
+        <a href="#" class="on">Paid in full <span class="c">8</span></a>
+      </div>
+    </div>
+    <section class="bb-list">
+      <div class="bb-lh"><h2>Paid in full</h2><p>Bills where Sigma payment matched within $5 of the billed amount.</p></div>
+      <div class="bb-tw">
+        <table class="bb-t">
+          <thead><tr><th>Client</th><th>Billed</th><th>Received</th><th>Reference</th><th class="r">Status</th></tr></thead>
+          <tbody>
+            <tr class="row">
+              <td><div class="nm"><b>Sample Client A</b><span>DHS · Sep 2026</span></div></td>
+              <td>$1,596.38</td><td><b>$1,596.38</b></td><td>EFT 491 260001035963</td>
+              <td class="r"><span class="st g">Paid in full</span></td>
+            </tr>
+            <tr class="row">
+              <td><div class="nm"><b>Sample Client B</b><span>DHS · Sep 2026</span></div></td>
+              <td>$1,336.32</td><td><b>$1,336.32</b></td><td>EFT 491 260001035963</td>
+              <td class="r"><span class="st g">Paid in full</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</body>
+</html>
