@@ -7,6 +7,9 @@ new developer) can pick up without re-deriving anything.
 > 🔒 **No secrets in this folder, ever** — no passwords, tokens, API keys, SSNs, OAuth client secrets, caregiver or client names/PHI.
 > Say *where* a secret lives (server `.env`, a credential vault), never its value.
 
+> **Serenity note (2026-12-06):** this repository is Serenity Cares. The current rules are in [../../CLAUDE.md](../../CLAUDE.md):
+> `master` deploys, work on `codex/…` branches. Entries and "Standing working rules" from before December are Valora history.
+
 ## How to use it
 - **Start of a chat:** read `docs/HANDOFF.md` (orientation) → this table → the newest session file → its "Next steps" section.
 - **End of a chat:** copy [`TEMPLATE.md`](TEMPLATE.md) to `YYYY-MM-DD-short-topic.md`, fill every section, add a row to the table, and add a
@@ -30,6 +33,7 @@ new developer) can pick up without re-deriving anything.
 
 | Date | Session | File |
 |---|---|---|
+| 2026-12-06 | **Serenity:** review vs Valora, HHAeXchange state/ZIP fix, test run, new handoff | [2026-12-06-serenity-review-and-handoff.md](2026-12-06-serenity-review-and-handoff.md) |
 | 2026-10-19 | E-sign API docs, Swagger, packet endpoint, unit tests | [2026-10-19-esign-api-docs-tests.md](2026-10-19-esign-api-docs-tests.md) |
 | 2026-10-19 | Chart packet e-sign + enterable primary email (shared modal) | [2026-10-17-esign-partner-api.md](2026-10-17-esign-partner-api.md) |
 | 2026-10-17 | Partner e-sign API `/api/esign/v1` (providers: valora / docusign / auto) | [2026-10-17-esign-partner-api.md](2026-10-17-esign-partner-api.md) |

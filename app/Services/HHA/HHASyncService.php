@@ -424,7 +424,13 @@ class HHASyncService
                 ?: (string) ($defaults['hire_date'] ?? '1900-01-02'),
         ];
 
-        $address = $this->parseAddress($employee->address ?? null);
+        // HHAeXchange requires state + ZIP (102023/102024). The chart keeps them in their own
+        // columns, so those win; the single address line only fills what they leave out.
+        $address = array_filter([
+            'city' => trim((string) $employee->city),
+            'state' => strtoupper(substr(trim((string) $employee->state), 0, 2)),
+            'zipcode' => preg_replace('/\D/', '', (string) $employee->zip_code),
+        ], fn ($value) => $value !== '') + $this->parseAddress($employee->address ?? null);
         if ($address !== []) {
             $payload['address'] = $address;
         }

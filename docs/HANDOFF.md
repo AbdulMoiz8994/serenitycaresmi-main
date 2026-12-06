@@ -1,226 +1,251 @@
-> **Current Serenity checkout — 2026-11-28:** This repository is `serenitycaresmi-live`; the client confirmed **Serenity Cares LLC** branding. Use `codex/` feature branches. The current workflow deploys **`master`**. Hosting and DB are already live on `master`. Current scope/status: [PHASE_4_PLAN.md](PHASE_4_PLAN.md); client inputs: [CLIENT_REQUIREMENTS.md](CLIENT_REQUIREMENTS.md); setup: [LOCAL_SETUP.md](LOCAL_SETUP.md); deployment: [DEPLOYMENT_RELEASE.md](DEPLOYMENT_RELEASE.md). Stack stays Laravel/Blade — Next.js migration cancelled.
->
-> **Historical context below:** Valora/SSHC domains, record counts, server paths and operational claims are old lineage records, not verified Serenity production facts. Do not copy their provider identities or contact details into Serenity. The current deployment never runs demo seeders.
+# Serenity Cares — engineering handoff
 
-# VALORA — Engineering Handoff
+Last updated: **2026-12-06**. When this file and the code disagree, the code wins; fix this file.
+Background: [PROJECT_STORY.md](PROJECT_STORY.md). History: [sessions/README.md](sessions/README.md).
 
-> Orientation doc for anyone (human or AI) picking up this codebase. It is deliberately
-> **short and high-signal** — pointers, not a copy of the code. When a detail here and the
-> code disagree, the code wins; fix this doc. Last meaningful update: **2026-10-13**.
->
-> **Read order for a fresh chat / new developer:** this file → [`sessions/README.md`](sessions/README.md)
-> (index) → the newest session file → its "Open / next" section.
+Evidence labels used below: **[verified]** checked in code or by running it on 2026-12-06 ·
+**[docs]** stated in a repository document, not re-checked · **[unknown]** nobody has confirmed it.
 
-## What this is
-**Valora Cares** (`valoracares.com`, owned by Beydoun Tech LLC) is the **main production application**:
-a Laravel 12 / PHP 8.2 back-office EMR + CRM for home-care agencies, first deployed for
-**Supportive Solutions Home Care (SSHC)**. Clients, caregivers, authorizations, compliance,
-scheduling/visits, EVV, billing/claims, payroll, inbox, and AI agents.
+## 1. What this is
+A back-office EMR + CRM for **Serenity Cares LLC**, a home-care agency: clients, caregivers,
+authorizations, compliance, scheduling and visits, EVV, billing and claims, payroll, communications,
+documents and e-signature, staff and AI agents. A mobile API (Sanctum + Reverb) serves a caregiver app.
 
-A **separate Flutter mobile app** (different developer) is the caregiver-facing clock-in / chat /
-pay app. **This platform is the source of truth**; it exposes a Sanctum-token REST + WebSocket
-API to it (see `MOBILE_API.md`).
+- **Stack:** Laravel 12, PHP 8.2+, Blade, Tailwind CSS 4, Alpine.js, Vite. MySQL in production,
+  SQLite for local/tests. A Next.js migration was **cancelled** by the client.
+- **Hosting:** Hostinger. **[docs]** as of Nov 28 the site is live, `master` is deployed and the
+  production database exists. None of this was checked on the server.
+- **Domain in docs:** `app.serenitycaresmi.com` **[docs]**.
 
-> **Lineage:** Valora was built from the older **BeydounTech** repo (`d:\work\beydountech`,
-> branch `master`). BeydounTech is now the *old* app. The two have **diverged in both
-> directions** — see "Divergence from BeydounTech" below before trusting any BeydounTech doc.
+## 2. Current state (newest first)
+### 2026-12-06 — review, one HHAeXchange fix, documentation
+- **[verified]** Ported from Valora: caregiver city/state/ZIP are now sent to HHAeXchange from the
+  chart columns (`app/Services/HHA/HHASyncService.php`). HHA tests: **46 passed** (faked HTTP only).
+- **[verified]** Full Unit + Feature run in Docker (PHP 8.3, SQLite): **1618 passed, 233 failed**.
+  See section 8. **The project should not be called stable yet.**
+- New: `CLAUDE.md`, `PROJECT_STORY.md`, this handoff, session note.
+- Branch `codex/serenity-handoff`; not merged into `master`, nothing deployed.
 
-## Stack
-- **Laravel 12**, PHP 8.2; Blade + Tailwind v4 + Alpine + Vite. Brand theme: `public/serenitycaresmi-theme.css`.
-- **Auth:** session + 2FA for web; **Laravel Sanctum** bearer tokens for mobile + agent APIs.
-- **DB:** SQLite locally, MySQL in production. **Queue/cache:** `sync` / `file` locally.
-- **Real-time:** Laravel Reverb (Pusher protocol) for live chat — `REVERB_DEPLOY.md`.
-- **LLM:** Anthropic Claude for document OCR / field extraction.
-- **Integrations:** HHAeXchange (EVV), Availity, Google Workspace (Gmail), Google Maps, RingCentral,
-  Sigma (billing import), Slack (agent approvals).
-- **Tests:** Pest — `tests/Feature`, `tests/Unit`, browser scripts in `tests/e2e` + `playwright/`.
+## 3. Branches and deployment
+- `master` is the default and deployment branch **[docs]**. Use `codex/…` branches.
+- **[verified]** There is **no `.github/` folder** in this repository, although
+  [DEPLOYMENT_RELEASE.md](DEPLOYMENT_RELEASE.md), `deploy.sh` and the old handoff refer to
+  `.github/workflows/deploy.yml`. **How a push reaches the server is [unknown]** — confirm before
+  relying on it, and assume a push to `master` might deploy until proven otherwise.
+- `deploy.sh`: requires an existing server `.env`, unpacks the release ZIP, `composer install --no-dev`,
+  `migrate --force`, rebuilds caches, restarts queue and Reverb. No seeding. **[verified by reading]**
+- Release ZIP: `npm ci && npm run build`, `python3 scripts/test-release.py`,
+  `python3 scripts/package-release.py --output serenitycaresmi.zip` **[docs]**.
+- Runbook and rollback: [PRODUCTION_RELEASE_RUNBOOK.md](PRODUCTION_RELEASE_RUNBOOK.md). It assumes a
+  VPS layout with Supervisor (`/var/www/serenity`), while `scripts/hostinger-bootstrap.sh` assumes
+  Hostinger shared hosting. **Confirm which the real server is.**
 
-## Branch & deploy workflow (IMPORTANT)
-- **`main` = live production.** Never push to it directly.
-- Work on a branch off `origin/main` (e.g. `feat/…`, `fix/…`, `docs/…`), open a **PR into `main`**.
-  **Merging (or pushing) to `main` deploys to production** via `.github/workflows/deploy.yml`.
-- A human (Umair) merges. Don't try to work around a blocked `gh pr merge`.
-- Pipeline: checkout → `npm ci` → `npm run build` → zip (no `.env`, `vendor`, `node_modules`, live
-  `storage`) → SCP + SSH → `deploy.sh` (composer install, **`migrate --force` only**, cache rebuild,
-  `queue:restart`, Reverb restart). It never runs `migrate:fresh`, `db:wipe` or seeders.
-- **The live `.env` is a standalone file on the server** that merges never touch, and the deploy
-  **aborts if it is missing**. Any new env key must be added to the server `.env` by hand
-  (and to `.env.example`, without a value, in the PR).
-- GitHub `production` environment secrets: `SERVER_HOST`, `SERVER_USER`, `SERVER_PORT`,
-  `SERVER_SSH_KEY`, `SERVER_KEY_PASSPHRASE`, `SERVER_APP_PATH`.
-- **Server:** Valora and BeydounTech are both deployed on the **same cPanel server**, in separate
-  folders. `SERVER_APP_PATH` must point at the Valora folder — **never** the BeydounTech one, and the
-  two apps must not share a database.
-  - ⚠️ **Not yet confirmed (as of 2026-10-11):** the exact Valora folder path, its DB name, and
-    that its server `.env` exists. Record them here once checked (path and DB *name* only — never values).
-  - cPanel login details for the shared server are in the BeydounTech repo's
-    `docs/sessions/README.md`. Claude never logs in to a server — give Umair the command to run.
-- **Scheduler:** the app relies on Laravel's scheduler (`routes/console.php` — inbox sync every
-  minute, EVV monitor, HHA sync hourly, billing sync hourly, reminders, monthly claims, background
-  checks, eligibility recheck, …). The server needs a cron entry running `php artisan schedule:run`
-  every minute for Valora. ⚠️ Unverified for the Valora folder.
+## 4. New laptop setup
+Git does **not** carry: `.env`, databases, `vendor/`, `node_modules/`, `public/build/`, credentials,
+uploaded files, or Claude's memory.
 
-## Where things live
-- HTTP: `app/Http/Controllers/` (mobile API under `.../Api/`), routes in `routes/web.php`,
-  `routes/api.php`, `routes/channels.php`, schedule in `routes/console.php`.
-- Domain: `app/Models/`, business logic in `app/Services/`, events in `app/Events/`, jobs in `app/Jobs/`,
-  console commands in `app/Console/Commands/`.
-- Config: `config/agents.php` (agent webhooks + Slack approvals), `config/inbox.php`,
-  `config/staff_access.php`, `config/settings_menu.php`, `config/document_migration.php`,
-  `config/agent_aws_jobs.php`.
-- Env templates: `.env.example` (local), `.env.staging.example`.
-- Server ops: `SERVER_SETUP_GUIDE.md` (still BeydounTech-worded; steps are generic).
-
-## Running & testing locally
-```bash
-php -S 127.0.0.1:8000 -t public server.php     # -t public is REQUIRED or /build/* assets 404
-php artisan reverb:start --host=127.0.0.1 --port=8080 --debug   # optional, live chat
-php artisan test                                # full suite
-php artisan test tests/Feature/Api              # mobile API suite
+```sh
+git clone https://github.com/AbdulMoiz8994/serenitycaresmi-main.git
+cd serenitycaresmi-main
+git checkout codex/serenity-handoff     # until this branch is merged into master
 ```
-Local `.env` is gitignored (`.env*` except `*.example`). It was seeded from the BeydounTech local
-`.env` on 2026-10-11 (SQLite, `QUEUE_CONNECTION=sync`, `MAIL_MAILER=log`, `TWO_FACTOR_ENFORCED=true`),
-so run `php artisan migrate --seed` — the SQLite file was **not** copied.
+Then follow [LOCAL_SETUP.md](LOCAL_SETUP.md). Important: set `.env` to SQLite (or a running MySQL)
+**before** `composer install` — the app queries the database while booting
+(`AppServiceProvider`), so install fails if the database is unreachable **[verified]**.
 
-## Divergence from BeydounTech (by file-list comparison, 2026-10-11 — not a code diff)
-Both repos share the same ancestry. Since then:
+Optional, to compare with Valora: clone it next to this folder as `valoracares_lat`.
 
-**Only in Valora** (~197 app files, ~71 migrations) — mostly the co-developer's lane:
-billing board / bulk import / status follow-ups / payment sync, EVV tracker + rules + reminders,
-Drive document migration, inbox sync + bell, caregiver applications / deductions / pay stubs,
-client households, wellness appointments + monthly calls, eligibility monthly recheck, live-in
-follow-ups, intake re-fax, **Staff & AI Agents workspace** (`AiAgent`, `StaffAiAgentsController`,
-`AgentApiController` = `/api/agent/v1` heartbeat/activity/queue-items/decisions/tasks, Slack
-approvals, decision webhook).
+### No PHP on the machine? Test in Docker (what was done on 2026-12-06)
+Dockerfile (keep it outside the repository):
+```dockerfile
+FROM php:8.3-cli
+COPY --from=mlocati/php-extension-installer /usr/bin/install-php-extensions /usr/local/bin/
+RUN install-php-extensions gd zip bcmath intl exif pcntl pdo_mysql imagick @composer
+RUN apt-get update && apt-get install -y --no-install-recommends unzip git poppler-utils ghostscript
+RUN echo 'memory_limit=1G' > /usr/local/etc/php/conf.d/mem.ini
+```
+Copy the repository into the container, run `npm run build` (on the host is fine), set SQLite in
+`.env`, `composer install`, `php artisan key:generate`, then
+`php -d memory_limit=-1 vendor/bin/pest --testsuite=Unit,Feature`.
 
-**Ported into Valora since (2026-10-11 → 10-14, see `sessions/2026-10-14-…`):** the table-based **software API**
-for the AWS agents (now at **`/api/software/v1`**, PR #2: `app/Services/AgentApi/**`, `config/agent_api.php`,
-`AgentActionsController`, `EnsureAgentApiAccess`, Compass/ICHAT ingest, CHAMPS tables/logins — the CHAMPS login reads
-Valora's own encrypted `milogin_password`) and the **RingCentral inbox** (webhook, `ringcentral:subscribe`, voicemail/fax
-download, reply by text; PRs #1/#4/#5). Docs: `AGENTS_STATUS.md`, `AGENTS_CUTOVER.md`, `SOFTWARE_API.md`,
-`DAAA_COMPASS_AGENT_SETUP.md`, `RINGCENTRAL_INBOX.md`, `ELIGIBILITY.md`.
+## 5. Code map
+| Area | Where |
+|---|---|
+| Web / API routes, schedule | `routes/web.php`, `routes/api.php`, `routes/channels.php`, `routes/console.php` |
+| Controllers (mobile and agent APIs under `Api/`) | `app/Http/Controllers/` |
+| Business logic | `app/Services/` (`HHA/`, `Billing/`, `Payroll/`, `Integrations/`, `Eligibility/`, `Evv/`, `AgentApi/`) |
+| Integration settings (encrypted vault) | `app/Models/IntegrationCredential.php`, `app/Services/CredentialVaultService.php`, Global Settings → Integrations |
+| Access control | `app/Support/Access.php`, `app/Support/SettingsMenu.php`, `config/staff_access.php`, `app/Http/Middleware/` |
+| Invoices (state form) | `app/Services/HomeHelpInvoiceGenerator.php`, `resources/invoices/msa1904/` |
+| Tests | `tests/Feature`, `tests/Unit`, `playwright/`, `tests/e2e` |
 
-**Still only in BeydounTech** — Umair's later work, **NOT in Valora**:
-- Newer **mobile endpoints**: account delete, FCM device tokens, phone login, email+password
-  login, change reports, info-change requests, privacy requests, visit-fix, time, service catalog,
-  office documents, caregiver login provisioning (`CaregiverLoginService`, `ProvisionCaregiverLoginsCommand`;
-  deliberately left out of PR #2). The mobile app's chat/Reverb stays on BeydounTech for now.
-- The hospital-stay model.
+## 6. HHAeXchange (top priority)
+Detail: [HHA_EVV_PHASE1.md](HHA_EVV_PHASE1.md), [HHA_EVV_RECONCILIATION.md](HHA_EVV_RECONCILIATION.md),
+[CLIENT_DEPENDENCY_WHATSAPP_DRAFT.md](CLIENT_DEPENDENCY_WHATSAPP_DRAFT.md).
 
-**Consequences**
-- BeydounTech docs `AI_AGENTS_HANDOFF.md`, `MOBILE_AUTHENTICATION.md`, `MOBILE_PASSWORD_LOGIN.md`,
-  `CAREGIVER_LOGIN_FLOW.md`, `MOBILE_API_VELORA.md` describe code that is **not** in Valora and were deliberately
-  **not copied**; read them in the BeydounTech repo for design context only. The agent, DAAA and RingCentral docs
-  *were* adapted into Valora (listed above).
-- `AGENT_API.md` here is the **Staff & AI Agents v1** API (`/api/agent/v1`). The BeydounTech table-based API is
-  documented in **`SOFTWARE_API.md`** (`/api/software/v1`) — keep the two apart.
-- Porting BeydounTech's features into Valora is a **separate, explicit decision** (cherry-pick by
-  feature, with tests). Do not bulk-merge the repos. Record any port in `sessions/`.
+**Code:** `config/hha.php`, `app/Services/HHA/` (client, sync, Phase 1 tests), commands
+`hha:configure-mi-qa`, `hha:phase1-test <scenario>`, `hha:sync-evv`.
 
-## Working rules (carried over from BeydounTech sessions)
-- Never print or paste tokens, passwords, SSNs, OAuth secrets. Say *where* a secret lives, not its value.
-- Module ownership in BeydounTech: **Umair** = Client / Caregiver / Authorization / Compliance /
-  Background checks / mobile API; **co-dev (taimoorKVD)** = Visit Reports / Tasks / Dashboard /
-  Billing / Workflow / Staff / Forms / Calendar. ⚠️ Confirm this still applies in Valora.
-- Get an **explicit** go-ahead before granting agents new write access or doing anything that
-  touches real-world filings.
-- Client-facing messages: short, direct, no personal names, ask only what we truly lack.
-- Umair prefers short chat answers; long detail goes in `docs/`.
+**Settings:** vault entry `hha`, or `HHA_*` in `.env` (names in `.env.example`). Serenity's tax ID,
+office NPI and payer are recorded in `HHA_EVV_PHASE1.md`; confirm the vault matches.
 
-## A note on this doc vs. AI memory
-Claude Code memory is stored **per project folder**, so a session opened in `d:\work\valoracares`
-starts with **none** of the BeydounTech memory. The repo is therefore the knowledge base:
-`CLAUDE.md` (auto-loaded) → this file → `docs/sessions/`. Keep durable facts here; per-session
-detail in `sessions/`; per-feature design in its own doc.
+| Phase 1 scenario | Status **[docs]** |
+|---|---|
+| 1-001 authenticate, 2-001 / 3-001 caregiver create/update | Passed |
+| 4-001 / 5-001 / 6-001 visit submissions accepted | Passed |
+| 4-002 / 5-002 confirmation (EVVMSID) | Was blocked by missing office NPI; NPI since confirmed; **rerun needed** |
+| 7-001 / 8-001 edit and delete | Need an EVVMSID first |
+| 9-001 / 10-001 negative tests | Passed |
+| Michigan attestation | Approved (received 2026-07-16) |
+| IP allowlisting (Implementation) | Done, client side (Nov 28) |
 
-## Current work state — pick up here (newest first, keep entries short)
+**Next steps**
+1. Deploy the state/ZIP fix.
+2. On the server: `php artisan hha:phase1-test 1-001`, then caregiver, visit and confirmation scenarios.
+3. Send HHAeXchange sign-off results; request **production** credentials and a go-live date.
+4. Confirm the production payer: MI73 (Home Health, `G0151:TS:0420`) or MI74 (Home Help, `T1019:CG`).
 
-### 2026-10-19 — E-sign API docs, Swagger, packet endpoint, unit tests
-- **Done (local):** Partner `POST /api/esign/v1/library/send` (alias `/packet`); OpenAPI + Swagger `/api/esign/v1/docs`; [`ESIGN_API.md`](ESIGN_API.md); Pest Feature + Unit. Needs PR.
+**Traps (lessons from Valora, same code — [verified in code] unless noted)**
+- A missing birth date is sent as a made-up `1980-01-01`, and HHAeXchange accepts it. Fill data first.
+- A bulk sync against the **test** site marks caregivers `synced` in `employees.metadata.hha_caregiver`;
+  they would then be **skipped in production**. Clear the marker, or do not bulk-sync on test.
+- Caregiver ExternalID is `champs_provider_id`, else the local employee id. If another system already
+  sent the same person under another ID, duplicates appear **[unknown for Serenity]**.
+- Only one system may send visits per provider number **[docs, Valora]**.
+- Visit payload parses the client's single address line; state/ZIP there have **not** been reviewed.
+- Test-site HTTP 403 from the token URL means the server's IP is not allowlisted.
 
-### 2026-10-19 — Chart packet e-sign + enterable primary email
-- **Done (local):** Shared e-sign modal (primary enter when empty → saved on record; secondary + also-primary; provider). Chart **Documents → Forms & signatures → Send for e-signature** posts `forms-library/{type}/{id}/esign` for ticked esignable forms. Partner API: [`ESIGN_API.md`](ESIGN_API.md). Needs PR.
+## 7. Other integrations
+"Code present" means the code exists, **not** that it works with Serenity accounts. No Serenity
+connection was tested on 2026-12-06.
 
-### 2026-10-17 — Partner e-sign API (multi-provider) — [`sessions/2026-10-17-esign-partner-api.md`](sessions/2026-10-17-esign-partner-api.md) · [`ESIGN_API.md`](ESIGN_API.md)
-- **Done (local):** `/api/esign/v1` (API key, org + scope `esign`); providers `valora` \| `docusign` \| `auto`. Staff UI provider select (default `auto`). Migrate `api_keys` org/scopes. Issue key: `php artisan esign-api:token {org}`. Needs PR → migrate → issue partner key.
+| Service | Purpose | Settings | State and what is needed |
+|---|---|---|---|
+| **RingCentral** | SMS, fax, voicemail, calls | `RINGCENTRAL_*`, vault `ringcentral`, `COMMUNICATIONS_WEBHOOK_SECRET`, `COMMUNICATION_SMS_DRIVER` / `FAX_DRIVER` (default `fake`) | Code present. Need Serenity app, JWT, number, webhook secret, 10DLC approval for texting. Setup: [RINGCENTRAL_INBOX.md](RINGCENTRAL_INBOX.md). Webhook `POST /api/webhooks/ringcentral`. |
+| **Google Workspace** (Gmail; probably what was dictated as "jams" — confirm) | Mail in and out | `GOOGLE_WORKSPACE_*`, vault `google_workspace`, `INBOX_*` flags | Code present. Need Serenity mailbox and OAuth credentials. |
+| **Rippling** | Payroll | `RIPPLING_API_TOKEN`, vault `rippling` | Connection test only; **payroll batch sync is not built**. [RIPPLING_SETUP.md](RIPPLING_SETUP.md) |
+| **AccountantsWorld** | Old payroll | `ACCOUNTANTSWORLD_*` | Legacy code. Client said not to use it for Serenity. |
+| **Retell AI** | Wellness / AI secretary calls | `RETELL_*` | Code present. Need API key, agent, number, webhook secret. [RETELL_SETUP.md](RETELL_SETUP.md) |
+| **Claim.MD** | Eligibility, 837P claims, ERA | vault `claimmd` | Code present. Need approved account, real payer IDs, enrollment. [ELIGIBILITY.md](ELIGIBILITY.md) |
+| **Availity** | Claims | `AVAILITY_*`, vault `availity` | Code present; credentials/payer unconfirmed. |
+| **ICHAT** (background checks; "I chat" in conversation) | Michigan criminal history | vault `ichat`; agent endpoint `ichat-subject` | App side present. The portal agent described in [AGENTS_STATUS.md](AGENTS_STATUS.md) is a patch for an AWS box tied to Valora. A person does checkout; **no CAPTCHA solving**. |
+| **CHAMPS / MiLogin, DAAA Compass** | State and agency portals | vault `champs`, per-caregiver logins | Same situation as ICHAT. Need Serenity access and a named reviewer. |
+| **Sigma** | DHS payment import | vault `sigma` | Report import present. |
+| **SAM.gov / OIG** | Screening | vault `sam_gov` | Needs a free SAM API key. |
+| **DocuSign** | Optional e-sign | `DOCUSIGN_*` | Native e-sign works without it; client must choose. |
+| **OpenAI / Anthropic** | Document reading, drafts | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Confirm the client's agreement for health data before enabling. |
+| **Google Maps** | Address autocomplete | `GOOGLE_MAPS_API_KEY` | Needs Serenity key. |
 
-### 2026-10-17 — Valora-branded e-signatures — [`sessions/2026-10-17-valora-branded-esign.md`](sessions/2026-10-17-valora-branded-esign.md)
-- **Done (local):** Dual path kept — always Valora-branded e-sign email + `/esign` page; DocuSign envelope when vault/env credentials exist. Subject/footer “Valora”; BeydounTech stub removed; `DOCUSIGN_*` in `.env.example`. Needs PR → merge; optional live DocuSign credentials for envelopes.
+Enter secrets in the Credential Vault or the server `.env` only. Valora's notes **[docs]** say its
+vault page displayed some saved secrets in full; assume the same here until checked, and do not paste
+screenshots of that page.
 
-### 2026-10-15 — AI agents on the AWS box + ICHAT agent — [`sessions/2026-10-15-agents-box-cutover-ichat.md`](sessions/2026-10-15-agents-box-cutover-ichat.md)
-- **Done (verified):** patches 1–3 installed on the AWS box directly (uncommitted — **never commit / run `deploy.sh` there**: autopull resets it); box points at Valora with an **org 1** `--write` token (HTTP 200, real counts). Production has a **duplicate empty org 2** — always `--org=1`.
-- **Built (tests only, not on the box):** ICHAT portal agent (`ichat-portal.patch`) + Valora `ichat-subject` endpoint / `--identity` flag, in PR `feat/ichat-subject-endpoint`. No CAPTCHA solving, no payment. Open: race for the ICHAT form (client).
-- **Do not:** run the credential monitor for real (502 of 505 flagged, ~500 Slack messages). Nothing has run on a real portal; nothing is scheduled. Standing status: [`AGENTS_STATUS.md`](AGENTS_STATUS.md).
+## 8. Test status — 2026-12-06 **[verified]**
+Docker, PHP 8.3, SQLite, `.env` containing only `APP_KEY`, container date 2026-12-06:
+**1618 passed, 233 failed** (with `.env.example` values: 234 failed). Valora run in the same container:
+2091 passed, 434 failed. **222 failures are common to both.** Cause not diagnosed. A rerun with the
+clock moved back did not finish, so date dependence is **neither shown nor ruled out**. The container
+may differ from the developers' environment.
 
-### 2026-10-15 — ID Photo agent (Valora catch-up) — [`sessions/2026-10-15-id-photo-agent.md`](sessions/2026-10-15-id-photo-agent.md)
-- **Done (local):** ID Photo agent lives under **Staff & AI Agents** (`/staff/id-photo-agent` + card). Outcomes: `file_missing` / `no_image` / `no_id`. Scanned PDFs need **Ghostscript or mutool**; HEIC needs Imagick. Migrate `id_photo_agent_*`. Pest green. Needs PR → deploy → migrate → catch-up.
+Largest groups here: `tests/Feature/Modules` 78, `Reports` 24, `BillingClaimsAudit` 23.
 
-### 2026-10-15 — Client chart Drive sync (review-first) — [`sessions/2026-10-15-client-chart-drive-review-sync.md`](sessions/2026-10-15-client-chart-drive-review-sync.md)
-- **Done (local):** Chart breadcrumb **Sync from Drive** → options → live PDF pills + preview → assign profile/demographics/Documents → confirm import. List Sync still auto-imports. Pest: `ClientDriveSyncTest` 14 passed. Needs PR + staff smoke test + queue workers.
+**11 fail only in Serenity:**
+| Test (file) | Note |
+|---|---|
+| admin cannot access super admin global settings (`Authentication/UnauthorizedAccessTest`) | Access group |
+| admin cannot access super admin global settings page (`Modules/SettingsModuleTest`) | Access group |
+| admin cannot manage locations (`Production/PlatformAdminTest`) | Access group |
+| non super administrator cannot update global settings (`Settings/GlobalSettingsBackendTest`) | Access group |
+| non super admin cannot test integrations (`Settings/GlobalSettingsIntegrationTestTest`) | Access group |
+| forbidden routes render branded 403 page (`Settings/SettingsHomeAndErrorsTest`) | Access group |
+| completed wellness call without concern verifies the month compliance form (`Automation/MonthlyAutomationTest`) | not investigated |
+| send for signature sets awaiting status (`Modules/DashboardModulesIntegrationTest`) | not investigated |
+| remote esign link signs and locks the form (same file) | not investigated |
+| staff id photo agent page loads with run and history tabs (`Settings/IdPhotoAgentSettingsTest`) | not investigated |
+| clients index payload includes ssn last4 next to pending clients (`StaffFeedback/ClientStaffFeedbackResolutionTest`) | not investigated |
 
-### 2026-10-14 — Sigma import progress (async) — [`sessions/2026-10-14-sigma-import-progress.md`](sessions/2026-10-14-sigma-import-progress.md)
-- **Done (local):** Staff Import Sigma uses start/progress/stop + live bar (board + classic). Agent API still sync. Needs PR → migrate `sigma_import_runs` + queue workers on live.
+Access group: `SettingsMenu::isOwner()` treats the `Administrator` role as Owner, while these tests
+expect it to be refused. The same routes and `isOwner` exist in Valora, where at least three of these
+tests passed in the full run; **why they differ was not found**. Ask the owner what the rule should be,
+then fix code or tests.
 
-### 2026-10-14 — OpenAI usage + unified migration history — [`sessions/2026-10-14-migration-history-openai-usage.md`](sessions/2026-10-14-migration-history-openai-usage.md)
-- **Done (local, on `taimoorKVD`):** Log OpenAI tokens/spend; Settings panel with estimated remaining via optional `OPENAI_PREPAID_BALANCE_USD`; unified history for Settings + Clients sync with fill/photo/missing/corrupt buckets. Exact OpenAI balance still not API-available.
+## 9. Known problems, in priority order
+1. **Safety switches in the docs do not exist in code [verified].** `HHA_LIVE_SYNC` and
+   `BILLING_MONTHLY_AUTOMATION_ENABLED` are mentioned in `CLIENT_REQUIREMENTS.md` /
+   `PRODUCTION_RELEASE_RUNBOOK.md`; no code reads them. The HHA sync is gated by attestation status
+   and credentials, and attestation is approved. Add real switches before enabling the scheduler.
+2. **HHAeXchange confirmation tests still to run** (section 6).
+3. **233 failing tests** (section 8).
+4. **Other agencies' names in code that people see [verified]** — Appendix A.
+5. **Deployment path unconfirmed** (section 3).
+6. **Repository was public** (checked with `gh repo view`) and its documents contain operational
+   details about servers and agencies. Recommend making it private, then rotating anything that was
+   ever committed or pasted.
+7. [DEPLOYMENT_RELEASE.md](DEPLOYMENT_RELEASE.md) mentions a previously tracked SSH private key and
+   old releases that zipped the whole folder. Revoke the key and check the server for stray files.
+8. Files under `public/` that look like leftovers (`check.php`, `test.txt`, `test_deploy.txt`,
+   `_postman_import/`, `_client_demo/`, `velora-*.css`) — review before keeping them web-reachable.
+9. `resources/invoices/msa1904/msa1904_valora.pdf` takes precedence over the standard state form when
+   present. Open it and confirm it carries nothing of Valora's.
+10. Local demo seed data contains historical example agency/provider values. Never use it on a real
+    integration.
 
-### 2026-10-14 — Extensionless Drive IDs (clients + caregivers) — [`sessions/2026-10-14-extensionless-drive-id.md`](sessions/2026-10-14-extensionless-drive-id.md)
-- **Done (local):** Audited **31** extensionless Patient Folder files (~20 clients + 10 caregivers). `DocumentMigrationFileTypes` (MIME/magic/name; reject HTML stubs) + `HeicJpegConverter` for avatars/OCR. Needs PR → merge → **bulk Google API re-sync**; server needs Imagick/`magick` for HEIC.
+## 10. Scheduler
+`routes/console.php` has **25** schedule entries **[verified count]** (Phase 4 plan says 18). The server
+needs a cron or worker for them; which are approved to run is a **pending client decision**.
 
-### 2026-10-14 — RingCentral live + history, Claim.MD connected, Eligibility page, AI-agent status — [`sessions/2026-10-14-agents-ringcentral-claimmd-eligibility.md`](sessions/2026-10-14-agents-ringcentral-claimmd-eligibility.md) · standing agent status: [`AGENTS_STATUS.md`](AGENTS_STATUS.md)
-- **Live (PRs #1–#11 merged):** RingCentral receives texts/voicemail/fax (webhook subscription renews daily; history + date filter on Messages; backfill command); Claim.MD **Connected** (no claim sent yet); **Eligibility** page (`/eligibility`, via Claim.MD; DHS = paid via Sigma); AI-agent software API at **`/api/software/v1`**.
-- **Server:** Valora = `/home/beydswaw/valoracares.com` (zip deploy, not git). Crontab has only a **narrow** Valora cron (queue worker every minute, RingCentral sync every 5 min, subscription renewal daily) beside BeydounTech's — **no full scheduler on purpose** (it would start reminders/billing). Never append to the crontab line by line; write the whole file.
-- **Blocked on the client:** push access to `sshc-orchestrator` + `COMPASS_USER/PASS` in AWS (DAAA); **real Claim.MD payer IDs** (still `DEMO-…` → eligibility and 837P cannot work; Settings → Billing rates); MiLogin logins on two test caregivers + CHAMPS Step 12 answers + SSN decision (CHAMPS); ICHAT answers. The AWS box is **not** switched to Valora and **no agent is running**.
-- **Decided / not to do:** ICHAT = agent prepares, **a person does one checkout per batch** (no card stored, **no CAPTCHA solving**); **do not turn off production 2FA** (reset the authenticator instead; use the local copy for dev); no "Generate & submit" as a test; no claims while payer IDs are placeholders.
-- **Production `.env` facts (Oct 14):** `APP_DEBUG=false`, `LOG_LEVEL=warning` (hardened); **`INBOX_LIVE_SEND` / `INBOX_EMAIL_LIVE` / `INBOX_GMAIL_WRITE` are all `true`** → Messages/Inbox sends are real; `TWO_FACTOR_ENFORCED` is unset on the server (default on) and `TWO_FACTOR_EXEMPT_EMAILS` has one `vc.com` address (check it). After any `.env` edit: `php artisan optimize:clear && php artisan optimize`.
+| Can affect the outside world | Entries |
+|---|---|
+| HHAeXchange | `hha:sync-evv` (hourly) |
+| Claims and payments | `GenerateMonthlyClaimsJob` (1st), `billing:sync-payments` (hourly), `billing:status-followups` |
+| Texts, email, calls, faxes | `appointments:send-reminders`, `evv:reminders` (twice daily), `wellness:place-monthly-calls`, `livein:followups`, `intake:refax-medical-needs`, `reports:run-scheduled`, `data-exploration:email-scheduled-views`, `tasks:remind-overdue`, `background-checks:reminders`, `inbox:sync` |
+| Inbound / internal | the two `communications:sync-inbound` polls, `ringcentral:subscribe`, `evv:monitor`, `evv:suggest-fixes`, `forms:generate-drafts`, `exemptions:monitor-expiry`, `background-checks:run-batch`, `appointments:generate-wellness`, `eligibility:monthly-recheck` |
 
-### 2026-10-13 — Drive Desktop filename audit — [`sessions/2026-10-13-drive-desktop-filename-audit.md`](sessions/2026-10-13-drive-desktop-filename-audit.md)
-- **Done (local):** Walked Patient Folder on Drive Desktop; hardened classify/match for bare ID/SSN/PHOTO, Medcaid typos, I-9 as `19_001`, Driect Deposit, Caregiver Application path trap, Batol/Alzirgan-style name drift. Unit tests green. No running sync interrupted.
+The grouping is from command names and comments; check each command before enabling it.
 
-### 2026-10-13 — Smart Drive name/ID matching — [`sessions/2026-10-13-smart-drive-name-match.md`](sessions/2026-10-13-smart-drive-name-match.md)
-- **Done (local):** Fuzzy person↔filename/folder match (hyphen, reverse order, initial+last, Abbas/Abbass); collect files by name even without a person folder; include generic `ID.PNG` / `SSN.HEIC` siblings; certain classify for bare ID/mihealth.
+## 11. Waiting on the client **[docs]**
+HHAeXchange production credentials and go-live date · production payer and procedure codes · Claim.MD
+approval, payer IDs, enrollment · which scheduled jobs may run · official mailbox, phone, fax, address,
+signature · RingCentral numbers · e-sign choice · Drive source folders and reviewer · payroll mapping ·
+portal logins and reviewer · backup owner. Full list: [CLIENT_REQUIREMENTS.md](CLIENT_REQUIREMENTS.md).
 
-### 2026-10-13 — Clients Drive sync (no Excel) — [`sessions/2026-10-13-client-drive-sync.md`](sessions/2026-10-13-client-drive-sync.md)
-- **Done (local):** Clients list multi-select → Sync from Drive modal (Google/Desktop/local, caregivers, fill-empty vs overwrite). Matches folders by name/ID, auto-imports READY PDFs, extracts into chart fields. Settings Excel migration untouched; `client_sync` runs hidden there.
+## 12. Recommended order of work
+1. Add real off switches for HHA sync, monthly billing and outbound jobs, with tests.
+2. Replace other agencies' names (Appendix A); take names from organization settings.
+3. Decide the Administrator/Owner rule; fix the 11 Serenity-only failures, then the shared ones.
+4. Confirm the Hostinger server: layout, path, `.env`, database, backups, queue, cron, deploy method.
+5. Deploy; finish HHAeXchange Phase 1; get production access.
+6. Connect services one at a time, supervised: Gmail → RingCentral → Claim.MD → Rippling → Retell →
+   portal agents.
 
-### 2026-10-13 — Faster Drive tree indexing — [`sessions/2026-10-13-migration-drive-index-speed.md`](sessions/2026-10-13-migration-drive-index-speed.md)
-- **Done (local):** 12h Drive tree cache across dry scans; list parallel default 8; pageSize 1000; fewer progress DB writes; Start checkbox “Re-index Drive”. Restart `queue:work` to pick up.
+## Appendix A — old agency names to replace (file : line, on 2026-12-06)
+| File | Lines |
+|---|---|
+| `app/Services/AppointmentReminderService.php` | 53 (SMS text) |
+| `app/Services/Evv/EvvReminderService.php` | 342 (SMS text) |
+| `app/Services/CaregiverActivationCodeService.php` | 107, 108 (email body and subject) |
+| `app/Http/Middleware/SettingsGuard.php` | 130, 132 (owner email) |
+| `app/Http/Controllers/AuthorizationController.php` | 307 |
+| `app/Http/Controllers/ClientController.php` | 845 |
+| `app/Http/Controllers/Communication/CommunicationController.php` | 261, 262 |
+| `app/Http/Controllers/CalendarController.php` | 72 (calendar product ID) |
+| `app/Services/Forms/FormPrefillService.php` | 35 |
+| `app/Services/Intake/IntakeBoardService.php` | 928 |
+| `app/Support/BillingRates.php` | 25 |
+| `app/Support/FaxCoverSheet.php` | 53 |
+| `app/Support/FormsLibrary.php` | 45 |
+| `app/Support/LiveInExemptionEmailTemplate.php` | 69 |
+| `app/Support/PriorAuthorizationRequestEmailTemplate.php` | 68 |
+| `app/Support/ReassessmentEmailTemplate.php` | 70 |
+| `app/Support/TimeTaskRequestEmailTemplate.php` | 68 |
+| `resources/views/pages/billing-claims-audit/partials/dhs-document.blade.php` | 8 |
+| `resources/views/pages/billing-claims-audit/partials/mich-document.blade.php` | 8 |
+| `resources/views/pages/communications/inbox.blade.php` | 366 |
+| `resources/views/pages/forms/pdf.blade.php` | 2, 13, 131 |
+| `resources/views/pages/inbox/index.blade.php` | 678 |
+| `resources/views/pages/inbox/messages.blade.php` | 565 |
+| `resources/views/pages/payroll/desk.blade.php` | 509, 516, 577, 578 |
 
-### 2026-10-13 — Migration Excel status filters (client-list parity) — [`sessions/2026-10-13-migration-status-filters.md`](sessions/2026-10-13-migration-status-filters.md)
-- **Done (local):** Status chips Active / Pending / On Hold / Denied / Discharged / Deceased / Active+Pending / All; Excel extract buckets via Client_Status + Pending intake; UI auto-selects those sheets; Pest coverage.
-
-### 2026-10-13 — Migration parallel list + extract accuracy — [`sessions/2026-10-13-migration-parallel-accuracy.md`](sessions/2026-10-13-migration-parallel-accuracy.md)
-- **Done (local):** Parallel Drive BFS listing (`list_max_parallel=4`); AI confidence config; top-K same-type merge with score gap. API default + Mark READY unchanged.
-- Knobs: `DRIVE_MIGRATION_GOOGLE_LIST_MAX_PARALLEL`, `DRIVE_MIGRATION_FIELD_EXTRACT_AI_MIN_CONFIDENCE`, `DRIVE_MIGRATION_FIELD_EXTRACT_MAX_FILES_PER_TYPE`, `DRIVE_MIGRATION_FIELD_EXTRACT_MULTI_FILE_SCORE_GAP`.
-
-### 2026-10-13 — Migration speed/accuracy/reliability v2 — [`sessions/2026-10-13-migration-speed-v2.md`](sessions/2026-10-13-migration-speed-v2.md)
-- **Done (local):** Regex-before-AI; hydrate pickBest winners only; vision attempt cap; shared OpenAI quota Cache; no null-token cache; import chunk fail-continue; auth parse short-circuit; extract unique token so re-runs aren’t dropped.
-- **v2 playbook:** Prefer default regex-first extract (no Skip AI needed for digital forms); Retry openai_quota clears shared quota flag; one bad import chunk no longer sticks the run.
-
-### 2026-10-13 — Migration Drive API + staff workflow optimize — [`sessions/2026-10-13-migration-api-optimize.md`](sessions/2026-10-13-migration-api-optimize.md)
-- **Done (local):** Drive retries/timeouts/cache/concurrency; `review_reason` TEXT; people plan-vs-on-run label; Skip AI; Retry `openai_quota`; Apply proposed; Bulk Mark READY; AMBIGUOUS/openai_quota CSV; Pest coverage.
-- **Pending playbook (staff):** Active+Pending → small Pending-selected first pass → dry scan → Mark READY (bulk OK) → Import → Extract with **Skip AI** if GPT credits low → **Retry OpenAI quota** when credits restored → **Apply proposed** so fields hit charts. Workers: `php artisan queue:work --timeout=7200`.
-
-### 2026-10-12 — Client feedback fixes (branch `fix/id-chart-photo`) — [`CLIENT_FEEDBACK_QUERIES_2026-10-12.md`](CLIENT_FEEDBACK_QUERIES_2026-10-12.md)
-- **Done (uncommitted):** ID→chart photo (+ Drive extract); checklist Remove; PDF gated + remittance link; Time&Task split from Prior Auth; migration Mark READY + chart gap banner; Couldn't match/DHS copy.
-- Still ops/data: Drive folders without ID files; READY-only import (by design — gaps now visible).
-
-### 2026-10-11 (later) — RingCentral + AI agents ported (PRs #1, #2, not merged) — [`sessions/2026-10-11-ringcentral-and-ai-agents-port.md`](sessions/2026-10-11-ringcentral-and-ai-agents-port.md)
-- RingCentral inbox on `feat/ringcentral-inbox-port`; software API for the AWS agents on `feat/ai-agents-port` at `/api/software/v1` (runbook: `docs/AGENTS_CUTOVER.md`).
-- **Server finding:** no cron/queue worker runs for Valora (crontab only covers the BeydounTech folder). Do not add a plain `schedule:run` without a go-ahead.
-
-### 2026-10-11 — Valora becomes the primary repo; handoff restructured
-- Env files moved from BeydounTech (local `.env` + `.env.testing`, app name → "Valora Cares").
-- Handoff rewritten for Valora; `CLAUDE.md` and `docs/sessions/` added. Details:
-  [`sessions/2026-10-11-valora-primary-and-handoff.md`](sessions/2026-10-11-valora-primary-and-handoff.md).
-- **Open:** confirm server folder / DB / `.env` / cron for Valora; sync `.env.example` with the
-  integration keys; decide what (if anything) to port from BeydounTech; first test PR through the pipeline.
-
-## Key docs
-- `MOBILE_API.md` — mobile REST + WebSocket contract (the mobile dev's primary reference).
-- `AGENT_API.md` — Staff & AI Agents v1 API for the AWS orchestrator.
-- `REVERB_DEPLOY.md` — one-time production Reverb setup runbook.
-- `SIGMA_IMPORT_API.md`, `PAYROLL_IMPORT_API.md` — billing / payroll imports.
-- `BILLING_CLAIMS_AUDIT_FIELD_MAPPING.md`, `HHA_EVV_PHASE1.md`, `CLIENT_FEEDBACK_SIGMA_INVESTIGATION.md`.
-- `postman/` — Postman collections + environments.
-- `sessions/` — per-session history (see its README).
+This list comes from a pattern search and includes some comments or fallbacks; it is not guaranteed
+complete. "Valora" also appears in many internal comments and identifiers; legacy provider codes and
+webhook identifiers are kept on purpose for compatibility (Phase 3 decision).
