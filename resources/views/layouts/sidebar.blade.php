@@ -9,7 +9,8 @@
     :class="$store.sidebar.expanded ? 'w-[260px]' : 'w-[80px]'">
     
     <!-- Sidebar Branding -->
-    <div class="pt-6 pb-4 flex items-center justify-between px-5 flex-shrink-0 relative">
+    <div class="pt-6 pb-4 flex items-center justify-between gap-2 px-5 flex-shrink-0 relative"
+        :class="$store.sidebar.expanded ? '' : 'flex-col'">
         <div x-cloak x-show="$store.sidebar.expanded" class="flex-shrink-0 sidebar-text-hide" x-transition:enter="delay-100 duration-200 opacity-0" x-transition:enter-end="opacity-100">
             <a href="{{ url('/dashboard') }}" class="flex items-center gap-2.5 min-w-0">
                 <img src="{{ asset('images/serenity-cares-logo.svg') }}" alt="Serenity Cares" class="h-10 w-10 rounded-full object-cover shrink-0 bg-white shadow-md">
@@ -22,10 +23,13 @@
         <a x-cloak x-show="!$store.sidebar.expanded" href="{{ url('/dashboard') }}" class="mx-auto shrink-0" title="Serenity Cares">
             <img src="{{ asset('images/serenity-cares-logo.svg') }}" alt="Serenity Cares" class="h-10 w-10 rounded-full object-cover bg-white shadow-md">
         </a>
-        <!-- <button @click="$store.sidebar.toggle()" class="w-[34px] h-[34px] rounded-[10px] border border-white/10 flex items-center justify-center text-slate-300 hover:text-white hover:border-[#E569B6]/50 hover:bg-white/5 transition-all bg-white/5 ml-auto z-10 shrink-0">
-            <svg x-show="$store.sidebar.expanded" class="w-4 h-4 ml-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 17l-5-5 5-5m-5 5h10m0-5a5 5 0 0 1 0 10"></path></svg>
-            <svg x-show="!$store.sidebar.expanded" class="w-4 h-4 mr-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M14 17l5-5-5-5m5 5H9m0-5a5 5 0 0 0 0 10"></path></svg>
-        </button> -->
+        <button type="button" @click="$store.sidebar.toggle()"
+            class="w-[34px] h-[34px] rounded-[10px] border border-white/10 bg-white/5 flex items-center justify-center text-slate-300 hover:text-white hover:border-[#E569B6] transition-colors shrink-0"
+            :title="$store.sidebar.expanded ? 'Collapse menu' : 'Expand menu'"
+            :aria-label="$store.sidebar.expanded ? 'Collapse menu' : 'Expand menu'"
+            :aria-expanded="$store.sidebar.expanded.toString()">
+            <svg class="w-4 h-4" :class="$store.sidebar.expanded ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7"></path></svg>
+        </button>
     </div>
 
     <!-- Sidebar Search -->

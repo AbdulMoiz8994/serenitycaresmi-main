@@ -10,6 +10,8 @@
 .bg-\[\#C94A9A\],.hover\:bg-\[\#C94A9A\]:hover{background-color:#C94A9A!important;}
 .border-\[\#E569B6\],.hover\:border-\[\#E569B6\]:hover{border-color:#E569B6!important;}
 .ring-\[\#E569B6\]{--tw-ring-color:#E569B6!important;}
+/* The !important text colours above also beat hover:text-white, leaving pink-on-pink buttons. */
+.hover\:text-white:hover{color:#fff!important;}
 /* Legacy viridian/blue utility classes → Serenity pink */
 .text-\[\#16685b\],.hover\:text-\[\#16685b\]:hover{color:#E569B6!important;}
 .bg-\[\#16685b\],.hover\:bg-\[\#16685b\]:hover{background-color:#E569B6!important;}

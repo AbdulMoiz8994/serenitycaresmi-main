@@ -1,6 +1,6 @@
 # Serenity Cares — engineering handoff
 
-Last updated: **2026-12-06**. When this file and the code disagree, the code wins; fix this file.
+Last updated: **2026-12-09**. When this file and the code disagree, the code wins; fix this file.
 Background: [PROJECT_STORY.md](PROJECT_STORY.md). History: [sessions/README.md](sessions/README.md).
 
 Evidence labels used below: **[verified]** checked in code or by running it on 2026-12-06 ·
@@ -18,6 +18,24 @@ documents and e-signature, staff and AI agents. A mobile API (Sanctum + Reverb) 
 - **Domain in docs:** `app.serenitycaresmi.com` **[docs]**.
 
 ## 2. Current state (newest first)
+### 2026-12-09 — server access, HHAeXchange settings checked, UI fixes
+- **[verified]** SSH works (details in hPanel → Advanced → SSH Access). App folder:
+  `~/domains/serenitycaresmi.com/public_html/app`. The app is the `app.` subdomain; the apex domain is a separate WordPress site.
+- **[verified]** Server HHAeXchange: implementation URL, attestation approved, office NPI set, **client ID and secret missing**.
+  `crontab -l` shows no crontab (hPanel → Cron Jobs not yet checked).
+- **[screenshot]** RingCentral shows Connected 5/5 on the live app. Confirm the sender number is Serenity's own; reminder
+  texts still carry another agency's name (Appendix A), so do not send them yet.
+- Fixed locally, **not deployed**: Test connection hover, sidebar expand button, clipped account menu.
+  Deploying needs `npm run build`, the new `public/build`, theme CSS and views, then `php artisan view:clear`.
+
+### 2026-12-08 — account logins received, HHAeXchange testing unblocked
+- The owner has **dashboard logins** (app, Hostinger, Retell, ICHAT, Rippling, CHAMPS/MiLogin, RingCentral) in a
+  local, git-ignored `secret.md`. These are not API keys; values are never copied into the repository.
+- **[client file]** HHAeXchange reports the IP addresses are whitelisted and testing may proceed.
+- **[verified]** `app.serenitycaresmi.com` and the apex domain did **not** connect from this laptop (the app host also
+  failed from a second fetch service). Cause unknown; confirm in a browser and in Hostinger.
+- Still not received: HHAeXchange client ID/secret, RingCentral app credentials/JWT, Google Workspace, Claim.MD.
+
 ### 2026-12-06 — review, one HHAeXchange fix, documentation
 - **[verified]** Ported from Valora: caregiver city/state/ZIP are now sent to HHAeXchange from the
   chart columns (`app/Services/HHA/HHASyncService.php`). HHA tests: **46 passed** (faked HTTP only).

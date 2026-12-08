@@ -80,7 +80,7 @@
         });
     </script>
 
-    <link rel="stylesheet" href="/serenitycaresmi-theme.css?v=93">
+    <link rel="stylesheet" href="/serenitycaresmi-theme.css?v=94">
 </head>
 
 <body class="bg-gray-50 dark:bg-gray-900">

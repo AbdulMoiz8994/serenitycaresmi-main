@@ -25,6 +25,7 @@ deployment, database, credentials and provider IDs**.
 - No CAPTCHA solving, and no agent submits, pays or files anything without explicit approval.
 
 ## Working style
+- Run long jobs (code fixes, test runs, audits) in a **background agent** so the main chat stays free.
 - The owner writes casually (often voice-dictated). Answer in short, plain English; put long detail
   in `docs/`.
 - Say what is **verified** and what is only **read in docs** or **assumed**.

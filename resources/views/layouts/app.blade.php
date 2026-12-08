@@ -92,7 +92,7 @@
             })
         })
     </script>
-    <link rel="stylesheet" href="/serenitycaresmi-theme.css?v=93">
+    <link rel="stylesheet" href="/serenitycaresmi-theme.css?v=94">
     <link rel="stylesheet" href="/serenitycaresmi-chart.css?v=4">
     @include('partials.brand-palette')
 </head>

@@ -33,6 +33,8 @@ new developer) can pick up without re-deriving anything.
 
 | Date | Session | File |
 |---|---|---|
+| 2026-12-09 | **Serenity:** SSH access, HHAeXchange server check, sidebar/hover/account-menu fixes, native local setup | [2026-12-09-server-access-and-ui-fixes.md](2026-12-09-server-access-and-ui-fixes.md) |
+| 2026-12-08 | **Serenity:** account logins received (kept local), HHAeXchange IPs whitelisted, live site not reachable | [2026-12-08-accounts-and-next-steps.md](2026-12-08-accounts-and-next-steps.md) |
 | 2026-12-06 | **Serenity:** review vs Valora, HHAeXchange state/ZIP fix, test run, new handoff | [2026-12-06-serenity-review-and-handoff.md](2026-12-06-serenity-review-and-handoff.md) |
 | 2026-10-19 | E-sign API docs, Swagger, packet endpoint, unit tests | [2026-10-19-esign-api-docs-tests.md](2026-10-19-esign-api-docs-tests.md) |
 | 2026-10-19 | Chart packet e-sign + enterable primary email (shared modal) | [2026-10-17-esign-partner-api.md](2026-10-17-esign-partner-api.md) |
