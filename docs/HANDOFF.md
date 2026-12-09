@@ -18,6 +18,10 @@ documents and e-signature, staff and AI agents. A mobile API (Sanctum + Reverb) 
 - **Domain in docs:** `app.serenitycaresmi.com` **[docs]**.
 
 ## 2. Current state (newest first)
+- **2026-12-09, dark mode (not deployed):** fixed with a generated dark stylesheet (see CLAUDE.md "Dark mode").
+  Not checked: most pop-ups and dropdowns, mobile widths, other roles. Found, not fixed: `billing-claims-audit/classic`
+  returns a 500 (`Undefined array key "submitted"`).
+
 ### 2026-12-09 — server access, HHAeXchange settings checked, UI fixes
 - **[verified]** SSH works (details in hPanel → Advanced → SSH Access). App folder:
   `~/domains/serenitycaresmi.com/public_html/app`. The app is the `app.` subdomain; the apex domain is a separate WordPress site.

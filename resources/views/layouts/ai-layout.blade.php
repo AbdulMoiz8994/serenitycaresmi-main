@@ -81,6 +81,7 @@
     </script>
 
     <link rel="stylesheet" href="/serenitycaresmi-theme.css?v=94">
+    <link rel="stylesheet" href="/serenitycaresmi-dark.css?v={{ @filemtime(public_path('serenitycaresmi-dark.css')) }}">
 </head>
 
 <body class="bg-gray-50 dark:bg-gray-900">

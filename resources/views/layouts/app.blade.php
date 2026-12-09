@@ -95,6 +95,7 @@
     <link rel="stylesheet" href="/serenitycaresmi-theme.css?v=94">
     <link rel="stylesheet" href="/serenitycaresmi-chart.css?v=4">
     @include('partials.brand-palette')
+    <link rel="stylesheet" href="/serenitycaresmi-dark.css?v={{ @filemtime(public_path('serenitycaresmi-dark.css')) }}">
 </head>
 
 <body class="bg-[#F8F9FB] dark:bg-gray-950 font-onest text-[#1e293b] dark:text-gray-100 overflow-x-hidden selection:bg-[#E569B6]/15 selection:text-[#C94A9A]" x-data="{ aiPanelOpen: false }">

@@ -39,6 +39,11 @@ php artisan test --testsuite=Unit,Feature --compact
 ```
 A new machine has no `.env`, database, `vendor/` or `node_modules/` — see HANDOFF "New laptop setup".
 
+## Dark mode
+`public/serenitycaresmi-dark.css` is **generated**. Do not edit it by hand. After changing colours or styles run
+`node tools/build-dark-css.mjs` (after `npm run build` if Tailwind classes changed); hand fixes go in
+`tools/dark-overrides.css`.
+
 ## End of every session
 Add `docs/sessions/YYYY-MM-DD-topic.md` from the template, add it to the index, and update
 "Current state" in `docs/HANDOFF.md`.
