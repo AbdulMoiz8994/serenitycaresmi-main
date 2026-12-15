@@ -3,7 +3,7 @@
 Last updated: **2026-12-09**. When this file and the code disagree, the code wins; fix this file.
 Background: [PROJECT_STORY.md](PROJECT_STORY.md). History: [sessions/README.md](sessions/README.md).
 
-Evidence labels used below: **[verified]** checked in code or by running it on 2026-12-06 ·
+Evidence labels used below: **[verified]** checked in code or by running it ·
 **[docs]** stated in a repository document, not re-checked · **[unknown]** nobody has confirmed it.
 
 ## 1. What this is
@@ -13,40 +13,53 @@ documents and e-signature, staff and AI agents. A mobile API (Sanctum + Reverb) 
 
 - **Stack:** Laravel 12, PHP 8.2+, Blade, Tailwind CSS 4, Alpine.js, Vite. MySQL in production,
   SQLite for local/tests. A Next.js migration was **cancelled** by the client.
-- **Hosting:** Hostinger. **[docs]** as of Nov 28 the site is live, `master` is deployed and the
-  production database exists. None of this was checked on the server.
-- **Domain in docs:** `app.serenitycaresmi.com` **[docs]**.
+- **Hosting:** Hostinger **shared** web hosting (Business plan), reached through a shared hPanel account
+  **[verified 2026-12-09]**. `master` is deployed and the production database exists **[docs]**.
+- **Live app:** `app.serenitycaresmi.com`. `serenitycaresmi.com` itself is a separate WordPress site — leave it alone.
 
-## 2. Current state (newest first)
-- **2026-12-09, dark mode (not deployed):** fixed with a generated dark stylesheet (see CLAUDE.md "Dark mode").
-  Not checked: most pop-ups and dropdowns, mobile widths, other roles. Found, not fixed: `billing-claims-audit/classic`
-  returns a 500 (`Undefined array key "submitted"`).
+## 2. Current state
 
-### 2026-12-09 — server access, HHAeXchange settings checked, UI fixes
-- **[verified]** SSH works (details in hPanel → Advanced → SSH Access). App folder:
-  `~/domains/serenitycaresmi.com/public_html/app`. The app is the `app.` subdomain; the apex domain is a separate WordPress site.
-- **[verified]** Server HHAeXchange: implementation URL, attestation approved, office NPI set, **client ID and secret missing**.
-  `crontab -l` shows no crontab (hPanel → Cron Jobs not yet checked).
-- **[screenshot]** RingCentral shows Connected 5/5 on the live app. Confirm the sender number is Serenity's own; reminder
-  texts still carry another agency's name (Appendix A), so do not send them yet.
-- Fixed locally, **not deployed**: Test connection hover, sidebar expand button, clipped account menu.
-  Deploying needs `npm run build`, the new `public/build`, theme CSS and views, then `php artisan view:clear`.
+**2026-12-15:** HHAeXchange reports the IPs are whitelisted. Local app runs again (folder moved; `.env` path fixed).
+Fixed "Keep me signed in", the 419 page on a stale sign-in tab, and the duplicate menu button.
+`codex/serenity-handoff` is pushed with a pull request to `master`; **not merged, nothing deployed**.
+Server checks and Test 1-001 are still to run — the SSH port did not answer from the laptop this day.
+The SSH password was changed; login details are in the local, git-ignored `secret.md` (never in this file).
+**[verified]** The repository is still public and has no GitHub Actions workflow, although the server has a deploy key
+labelled for GitHub Actions.
+
+### Pick up here (end of 2026-12-09)
+| Item | State |
+|---|---|
+| Branch `codex/serenity-handoff` | Two fix commits are **local only, not pushed**: sidebar/menu/hover and dark mode. The earlier HHAeXchange fix + handoff commit **is** pushed. |
+| `master` and the live server | **Unchanged.** None of this work is deployed. |
+| HHAeXchange on the server | Waiting for the **test-site client ID and secret** (section 6). |
+| Local server | Set up natively and currently **stopped** (section 4 has the start command). |
+
+**Next action:** get the HHAeXchange credentials, enter them in the Credential Vault, press Test connection.
+In parallel: find out how code gets onto the server (section 3), then deploy the branch.
+
+### 2026-12-09 — server access, UI and dark mode fixes
+- **[verified]** The owner can SSH in (details: hPanel → the `app.` site → Advanced → SSH Access; the SSH password is
+  separate from the hPanel login). App folder: `~/domains/serenitycaresmi.com/public_html/app`.
+- **[verified]** Server HHAeXchange: implementation URL, attestation approved, office NPI set, **client ID and secret
+  missing**. `crontab -l` shows no crontab; hPanel → Cron Jobs has **not** been checked.
+- **[screenshot]** RingCentral shows Connected 5/5 on the live app.
+- Fixed, not deployed: "Test connection" hover, sidebar expand button, clipped account menu.
+- Fixed, not deployed: dark mode, through a generated stylesheet (CLAUDE.md "Dark mode"). Not checked: most pop-ups
+  and dropdowns, hover states, mobile widths, other roles, public/portal pages, test suite.
+- The app now runs natively on the owner's laptop (portable PHP, SQLite demo data).
 
 ### 2026-12-08 — account logins received, HHAeXchange testing unblocked
 - The owner has **dashboard logins** (app, Hostinger, Retell, ICHAT, Rippling, CHAMPS/MiLogin, RingCentral) in a
   local, git-ignored `secret.md`. These are not API keys; values are never copied into the repository.
 - **[client file]** HHAeXchange reports the IP addresses are whitelisted and testing may proceed.
-- **[verified]** `app.serenitycaresmi.com` and the apex domain did **not** connect from this laptop (the app host also
-  failed from a second fetch service). Cause unknown; confirm in a browser and in Hostinger.
-- Still not received: HHAeXchange client ID/secret, RingCentral app credentials/JWT, Google Workspace, Claim.MD.
+- The site and SSH first timed out from the owner's connection and later worked; the cause was not established.
 
 ### 2026-12-06 — review, one HHAeXchange fix, documentation
-- **[verified]** Ported from Valora: caregiver city/state/ZIP are now sent to HHAeXchange from the
-  chart columns (`app/Services/HHA/HHASyncService.php`). HHA tests: **46 passed** (faked HTTP only).
-- **[verified]** Full Unit + Feature run in Docker (PHP 8.3, SQLite): **1618 passed, 233 failed**.
-  See section 8. **The project should not be called stable yet.**
-- New: `CLAUDE.md`, `PROJECT_STORY.md`, this handoff, session note.
-- Branch `codex/serenity-handoff`; not merged into `master`, nothing deployed.
+- **[verified]** Ported from Valora: caregiver city/state/ZIP are now sent to HHAeXchange from the chart columns
+  (`app/Services/HHA/HHASyncService.php`). HHA tests: **46 passed** (faked HTTP only).
+- **[verified]** Full Unit + Feature run: **1618 passed, 233 failed** (section 8).
+  **The project should not be called stable yet.**
 
 ## 3. Branches and deployment
 - `master` is the default and deployment branch **[docs]**. Use `codex/…` branches.
@@ -60,7 +73,11 @@ documents and e-signature, staff and AI agents. A mobile API (Sanctum + Reverb) 
   `python3 scripts/package-release.py --output serenitycaresmi.zip` **[docs]**.
 - Runbook and rollback: [PRODUCTION_RELEASE_RUNBOOK.md](PRODUCTION_RELEASE_RUNBOOK.md). It assumes a
   VPS layout with Supervisor (`/var/www/serenity`), while `scripts/hostinger-bootstrap.sh` assumes
-  Hostinger shared hosting. **Confirm which the real server is.**
+  Hostinger shared hosting. **The real server is shared hosting** and its path matches the bootstrap script
+  **[verified 2026-12-09]**, so the runbook's Supervisor, `sudo` and `/var/www` steps do not apply as written.
+  Queue workers and the scheduler would have to use Hostinger cron jobs.
+- **Deploying the current UI work** needs: `npm run build` (new Tailwind classes), the new `public/build`, both theme
+  stylesheets, the changed views, then `php artisan view:clear` on the server. No migrations.
 
 ## 4. New laptop setup
 Git does **not** carry: `.env`, databases, `vendor/`, `node_modules/`, `public/build/`, credentials,
@@ -77,7 +94,17 @@ Then follow [LOCAL_SETUP.md](LOCAL_SETUP.md). Important: set `.env` to SQLite (o
 
 Optional, to compare with Valora: clone it next to this folder as `valoracares_lat`.
 
-### No PHP on the machine? Test in Docker (what was done on 2026-12-06)
+### Running on the owner's Windows laptop (set up 2026-12-09)
+The owner wants the app run **natively, not in Docker**. A portable PHP 8.3 lives outside the repository at
+`C:\Users\Supreme_Traders\tools\php\php.exe`; the local `.env` (SQLite, fake sending, 2FA off), database and built
+assets already exist there. From the project folder in PowerShell:
+```powershell
+& C:\Users\Supreme_Traders\tools\php\php.exe -S 127.0.0.1:8000 -t public server.php
+```
+Open http://127.0.0.1:8000/signin and use the demo accounts defined in `database/seeders/UserSeeder.php`.
+On another machine, install PHP 8.2+ and follow LOCAL_SETUP.md.
+
+### Alternative for a clean test run: Docker (used on 2026-12-06)
 Dockerfile (keep it outside the repository):
 ```dockerfile
 FROM php:8.3-cli
@@ -121,11 +148,17 @@ office NPI and payer are recorded in `HHA_EVV_PHASE1.md`; confirm the vault matc
 | Michigan attestation | Approved (received 2026-07-16) |
 | IP allowlisting (Implementation) | Done, client side (Nov 28) |
 
+**Server settings page:** `/settings/global?tab=credential-vault&integration=hha` (Owner only). On 2026-12-09 it showed
+3 of 4 checks passing; tax ID, NPI, payer `MI73`, URLs and scope are filled in. **Only client ID and secret are empty.**
+They are Serenity's own test credentials (the code refers to a `MI_API_Credentials` document). Never use another
+agency's. Do not screenshot the page once they are saved.
+
 **Next steps**
-1. Deploy the state/ZIP fix.
-2. On the server: `php artisan hha:phase1-test 1-001`, then caregiver, visit and confirmation scenarios.
-3. Send HHAeXchange sign-off results; request **production** credentials and a go-live date.
-4. Confirm the production payer: MI73 (Home Health, `G0151:TS:0420`) or MI74 (Home Help, `T1019:CG`).
+1. Enter the credentials, press **Test connection** (same as scenario 1-001).
+2. Deploy the state/ZIP fix.
+3. On the server: `php artisan hha:phase1-test 1-001`, then caregiver, visit and confirmation scenarios.
+4. Send HHAeXchange sign-off results; request **production** credentials and a go-live date.
+5. Confirm the production payer: MI73 (Home Health, `G0151:TS:0420`) or MI74 (Home Help, `T1019:CG`).
 
 **Traps (lessons from Valora, same code — [verified in code] unless noted)**
 - A missing birth date is sent as a made-up `1980-01-01`, and HHAeXchange accepts it. Fill data first.
@@ -139,11 +172,11 @@ office NPI and payer are recorded in `HHA_EVV_PHASE1.md`; confirm the vault matc
 
 ## 7. Other integrations
 "Code present" means the code exists, **not** that it works with Serenity accounts. No Serenity
-connection was tested on 2026-12-06.
+connection was tested by Claude; the RingCentral status below comes from the owner's screenshot.
 
 | Service | Purpose | Settings | State and what is needed |
 |---|---|---|---|
-| **RingCentral** | SMS, fax, voicemail, calls | `RINGCENTRAL_*`, vault `ringcentral`, `COMMUNICATIONS_WEBHOOK_SECRET`, `COMMUNICATION_SMS_DRIVER` / `FAX_DRIVER` (default `fake`) | Code present. Need Serenity app, JWT, number, webhook secret, 10DLC approval for texting. Setup: [RINGCENTRAL_INBOX.md](RINGCENTRAL_INBOX.md). Webhook `POST /api/webhooks/ringcentral`. |
+| **RingCentral** | SMS, fax, voicemail, calls | `RINGCENTRAL_*`, vault `ringcentral`, `COMMUNICATIONS_WEBHOOK_SECRET`, `COMMUNICATION_SMS_DRIVER` / `FAX_DRIVER` (default `fake`) | **Connected 5/5 on live (2026-12-09).** Still to confirm: the sender number is Serenity's own, webhook secret and subscription, SMS/fax driver in `.env` (default `fake` does not send), 10DLC approval. **Do not send reminder texts** until Appendix A is fixed. Setup: [RINGCENTRAL_INBOX.md](RINGCENTRAL_INBOX.md). Webhook `POST /api/webhooks/ringcentral`. |
 | **Google Workspace** (Gmail; probably what was dictated as "jams" — confirm) | Mail in and out | `GOOGLE_WORKSPACE_*`, vault `google_workspace`, `INBOX_*` flags | Code present. Need Serenity mailbox and OAuth credentials. |
 | **Rippling** | Payroll | `RIPPLING_API_TOKEN`, vault `rippling` | Connection test only; **payroll batch sync is not built**. [RIPPLING_SETUP.md](RIPPLING_SETUP.md) |
 | **AccountantsWorld** | Old payroll | `ACCOUNTANTSWORLD_*` | Legacy code. Client said not to use it for Serenity. |
@@ -197,7 +230,7 @@ then fix code or tests.
    `PRODUCTION_RELEASE_RUNBOOK.md`; no code reads them. The HHA sync is gated by attestation status
    and credentials, and attestation is approved. Add real switches before enabling the scheduler.
 2. **HHAeXchange confirmation tests still to run** (section 6).
-3. **233 failing tests** (section 8).
+3. **233 failing tests** (section 8; not rerun after the 2026-12-09 view changes).
 4. **Other agencies' names in code that people see [verified]** — Appendix A.
 5. **Deployment path unconfirmed** (section 3).
 6. **Repository was public** (checked with `gh repo view`) and its documents contain operational
@@ -211,6 +244,10 @@ then fix code or tests.
    present. Open it and confirm it carries nothing of Valora's.
 10. Local demo seed data contains historical example agency/provider values. Never use it on a real
     integration.
+11. `billing-claims-audit/classic` returns a 500 (`Undefined array key "submitted"`,
+    `pages/billing-claims-audit/index.blade.php`). Found 2026-12-09, not fixed.
+12. Below 1024px wide the open sidebar covers the page content. Some text on pink tabs/badges is low-contrast.
+13. Passwords for several accounts were shared in chat messages. Advise changing them and using two-step login.
 
 ## 10. Scheduler
 `routes/console.php` has **25** schedule entries **[verified count]** (Phase 4 plan says 18). The server
@@ -232,13 +269,14 @@ signature · RingCentral numbers · e-sign choice · Drive source folders and re
 portal logins and reviewer · backup owner. Full list: [CLIENT_REQUIREMENTS.md](CLIENT_REQUIREMENTS.md).
 
 ## 12. Recommended order of work
-1. Add real off switches for HHA sync, monthly billing and outbound jobs, with tests.
-2. Replace other agencies' names (Appendix A); take names from organization settings.
-3. Decide the Administrator/Owner rule; fix the 11 Serenity-only failures, then the shared ones.
-4. Confirm the Hostinger server: layout, path, `.env`, database, backups, queue, cron, deploy method.
-5. Deploy; finish HHAeXchange Phase 1; get production access.
-6. Connect services one at a time, supervised: Gmail → RingCentral → Claim.MD → Rippling → Retell →
-   portal agents.
+1. HHAeXchange: credentials → Test connection.
+2. Find out how code reaches the server (hPanel → Advanced → GIT, or file upload; there is no workflow in the repo).
+   Back up the database and `.env`, then deploy the branch.
+3. Run the HHAeXchange caregiver, visit and confirmation tests.
+4. Add real off switches for HHA sync, monthly billing and outbound jobs — **before** any cron job is created.
+5. Replace other agencies' names (Appendix A); take names from organization settings.
+6. Decide the Administrator/Owner rule; fix the 11 Serenity-only failures, then the shared ones.
+7. Connect services one at a time, supervised: Gmail → RingCentral → Claim.MD → Rippling → Retell → portal agents.
 
 ## Appendix A — old agency names to replace (file : line, on 2026-12-06)
 | File | Lines |

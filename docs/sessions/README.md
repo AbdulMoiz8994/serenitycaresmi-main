@@ -33,6 +33,7 @@ new developer) can pick up without re-deriving anything.
 
 | Date | Session | File |
 |---|---|---|
+| 2026-12-15 | **Serenity:** HHAeXchange IPs whitelisted, local server restored after folder move | [2026-12-15-hha-whitelist-and-local-server.md](2026-12-15-hha-whitelist-and-local-server.md) |
 | 2026-12-09 | **Serenity:** SSH access, HHAeXchange server check, sidebar/hover/account-menu fixes, native local setup | [2026-12-09-server-access-and-ui-fixes.md](2026-12-09-server-access-and-ui-fixes.md) |
 | 2026-12-08 | **Serenity:** account logins received (kept local), HHAeXchange IPs whitelisted, live site not reachable | [2026-12-08-accounts-and-next-steps.md](2026-12-08-accounts-and-next-steps.md) |
 | 2026-12-06 | **Serenity:** review vs Valora, HHAeXchange state/ZIP fix, test run, new handoff | [2026-12-06-serenity-review-and-handoff.md](2026-12-06-serenity-review-and-handoff.md) |
