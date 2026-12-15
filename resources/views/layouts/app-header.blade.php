@@ -3,10 +3,6 @@
     <div class="h-[60px] px-8 flex items-center justify-between border-b border-transparent">
         <!-- Left: Toggle & Search Area -->
         <div class="flex items-center gap-4 flex-1">
-            <button @click="$store.sidebar.toggle()" class="w-[30px] h-[30px] rounded-[8px] border border-gray-200 dark:border-gray-700 flex items-center justify-center text-slate-500 dark:text-gray-300 hover:text-[#E569B6] hover:border-[#E569B6] transition-colors shrink-0">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 5a1 1 0 011-1h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 5h5v14H4z"></path></svg>
-            </button>
-
             @include('components.header.quick-search')
         </div>
 

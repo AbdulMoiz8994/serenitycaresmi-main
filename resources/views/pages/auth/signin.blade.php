@@ -71,11 +71,11 @@
                                 </div>
 
                                 <div class="flex items-center justify-between">
-                                    <div x-data="{ checkboxToggle: false }">
+                                    <div x-data="{ checkboxToggle: {{ old('remember') ? 'true' : 'false' }} }">
                                         <label for="remember"
                                             class="flex cursor-pointer items-center text-sm font-normal text-gray-700 select-none">
                                             <div class="relative">
-                                                <input type="checkbox" name="remember" id="remember" value="1" class="sr-only"
+                                                <input type="checkbox" name="remember" id="remember" value="1" class="sr-only" @checked(old('remember'))
                                                     @change="checkboxToggle = !checkboxToggle" />
                                                 <div :class="checkboxToggle ? 'border-brand-500 bg-brand-500' : 'bg-transparent border-gray-300'"
                                                     class="mr-3 flex h-5 w-5 items-center justify-center rounded-md border-[1.25px] transition-colors">

@@ -57,3 +57,7 @@ actions-runner/
 /.viminfo
 **/__pycache__/
 .venv-img/
+
+# Local credentials - never commit (this repository is public)
+/secret.md
+secret*.md
