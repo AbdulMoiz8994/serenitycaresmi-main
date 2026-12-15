@@ -82,7 +82,21 @@ test('authenticated user visiting signin is not forced to logout', function () {
 
     $this->actingAsWithTwoFactor($admin)
         ->get(route('signin'))
-        ->assertOk();
+        ->assertRedirect(\App\Helpers\MenuHelper::getLandingRoute());
+
+    $this->assertAuthenticatedAs($admin);
+});
+
+test('keep me signed in sets the remember cookie, and leaving it unticked does not', function () {
+    config()->set('two_factor.enforced', false);
+    $this->createUser(User::ROLE_ADMIN, ['email' => 'keep@example.com', 'password' => Hash::make('password')]);
+    $cookie = auth()->guard('web')->getRecallerName();
+    $login = ['email' => 'keep@example.com', 'password' => 'password'];
+
+    $this->post(route('signin.store'), $login)->assertCookieMissing($cookie);
+    auth()->logout();
+
+    $this->post(route('signin.store'), $login + ['remember' => '1'])->assertCookie($cookie);
 });
 
 test('super admin login redirects to two factor choice', function () {
