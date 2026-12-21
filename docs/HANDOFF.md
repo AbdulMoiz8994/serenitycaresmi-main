@@ -31,6 +31,11 @@ not set.
 **[verified 2026-12-22]** The HHAeXchange sandbox answered again (HTTP 400 without credentials). **[verified 2026-12-22] HHAeXchange credentials on the server:** `HHA_CLIENT_ID` is set; `HHA_CLIENT_SECRET` is EMPTY in `.env` and in
 both old `.env` backups (which the owner then moved to `~/env-backups`, mode 700). `hha:phase1-test 1-001` still says both are required.
 The client says both are on the server; only the ID is. Enter the secret through the Credential Vault page, never in a file or chat.
+**[verified 2026-12-22] Vendor documents received** (in the git-ignored `docs/` files, never commit): the HHAeXchange MI API credentials
+document holds a QA client ID and secret (production is N/A), the MI technical specification, the MI business requirements,
+an NJ integration agreement (not Michigan), the dummy-patient export and an old email. **The client ID in the document is NOT the one in the
+server `.env`** (different fingerprint); replace both ID and secret through the Credential Vault page (vault values win over `.env`).
+Spec limits worth remembering: token lasts 30 minutes (we cache 25), at most 100 visits per request, five calls per second per consumer.
 **[verified 2026-12-22] Server code compared with `master`:** the server is not a git repository; its newest file is dated 2026-11-29.
 It had changes not on GitHub, now copied into the branch: required/optional tags on the import templates (3 files) and the
 Serenity-branded password/setup/two-step pages (6 files; `master` still had the generic template text there).
