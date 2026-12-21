@@ -25,6 +25,7 @@ class RegistryImportController extends Controller
             'types' => RegistryCsvImportService::TYPES,
             'type' => $type,
             'selectionFields' => $this->imports->selectionFields($type),
+            'fieldRequirements' => $this->imports->fieldRequirements($type),
             'result' => session('registry_import_result'),
         ]);
     }
