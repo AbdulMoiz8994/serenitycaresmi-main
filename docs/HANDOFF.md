@@ -28,7 +28,9 @@ and also gave no response from the laptop and an outside fetch. Test 1-001 faile
 not set.
 **[client message, 2026-12-22]** HHAeXchange says that after an outage last week production access is restored but
 **sandbox environments are still unavailable** — the likely cause of the reset. Wait for the sandbox; do not test on production.
-**[verified 2026-12-22]** The HHAeXchange sandbox answered again (HTTP 400 without credentials). Still missing: client ID and secret.
+**[verified 2026-12-22]** The HHAeXchange sandbox answered again (HTTP 400 without credentials). **[verified 2026-12-22] HHAeXchange credentials on the server:** `HHA_CLIENT_ID` is set; `HHA_CLIENT_SECRET` is EMPTY in `.env` and in
+both old `.env` backups (which the owner then moved to `~/env-backups`, mode 700). `hha:phase1-test 1-001` still says both are required.
+The client says both are on the server; only the ID is. Enter the secret through the Credential Vault page, never in a file or chat.
 **[verified 2026-12-22] Server code compared with `master`:** the server is not a git repository; its newest file is dated 2026-11-29.
 It had changes not on GitHub, now copied into the branch: required/optional tags on the import templates (3 files) and the
 Serenity-branded password/setup/two-step pages (6 files; `master` still had the generic template text there).
