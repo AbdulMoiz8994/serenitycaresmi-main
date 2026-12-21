@@ -33,7 +33,7 @@ not set.
 It had changes not on GitHub, now copied into the branch: required/optional tags on the import templates (3 files) and the
 Serenity-branded password/setup/two-step pages (6 files; `master` still had the generic template text there).
 The server also hides every dark/light toggle ("light only"); the branch turns the toggle on again, on purpose.
-Two leftover `*.bak.20261128205538` files sit in `app/Services` on the server; delete them.
+Two leftover `*.bak.20261128205538` files in `app/Services` on the server were deleted by the owner on 2026-12-22.
 Server `.env`: texts and faxes set to send through RingCentral; no webhook secret set (the webhook then accepts anyone).
 The SSH password was changed; login details are in the local, git-ignored `secret.md` (never in this file).
 **[verified]** The repository is still public and has no GitHub Actions workflow, although the server has a deploy key
