@@ -33,6 +33,16 @@ were handed to the owner and no results are back yet.
 - No private key for the server's deploy key was found on the laptop. A new key pair was made for the owner
   (`~/.ssh/serenity_hostinger`, no passphrase); the owner adds the public half in hPanel.
 
+## Server checks (2026-12-16 UTC, run by the owner)
+- **[verified]** The Hostinger address timed out from the laptop's usual Wi-Fi (SSH and website); SSH worked from
+  another network. Cloudflare WARP was installed on the laptop, never connected, and is left switched off.
+- **[verified]** The server's outbound IPv4 address is the whitelisted one.
+- **[verified]** Token URL on the Implementation host: TCP connects, TLS hello gets no answer, reset after about 30s.
+  No response either from the laptop or an outside fetch. Cause unknown; ask HHAeXchange.
+- **[verified]** `hha:phase1-test 1-001`: client ID and secret are not set on the server.
+- **[verified]** Retried about 00:20 UTC on 17 December, also limited to TLS 1.2 with classic curves: same reset.
+  So handshake size is not the cause. SSH login with the owner's new key works.
+
 ## 6. Waiting on the client / other people
 HHAeXchange test client ID and secret (not seen on the server as of 2026-12-09).
 

@@ -22,7 +22,19 @@ documents and e-signature, staff and AI agents. A mobile API (Sanctum + Reverb) 
 **2026-12-15:** HHAeXchange reports the IPs are whitelisted. Local app runs again (folder moved; `.env` path fixed).
 Fixed "Keep me signed in", the 419 page on a stale sign-in tab, and the duplicate menu button.
 `codex/serenity-handoff` is pushed with a pull request to `master`; **not merged, nothing deployed**.
-Server checks and Test 1-001 are still to run — the SSH port did not answer from the laptop this day.
+**2026-12-16 UTC, server checks:** SSH worked after changing network. **[verified]** The server sends from the whitelisted
+address. The HHAeXchange Implementation host accepts the connection but never completes TLS (reset after about 30s),
+and also gave no response from the laptop and an outside fetch. Test 1-001 failed only because client ID and secret are
+not set.
+**[client message, 2026-12-22]** HHAeXchange says that after an outage last week production access is restored but
+**sandbox environments are still unavailable** — the likely cause of the reset. Wait for the sandbox; do not test on production.
+**[verified 2026-12-22]** The HHAeXchange sandbox answered again (HTTP 400 without credentials). Still missing: client ID and secret.
+**[verified 2026-12-22] Server code compared with `master`:** the server is not a git repository; its newest file is dated 2026-11-29.
+It had changes not on GitHub, now copied into the branch: required/optional tags on the import templates (3 files) and the
+Serenity-branded password/setup/two-step pages (6 files; `master` still had the generic template text there).
+The server also hides every dark/light toggle ("light only"); the branch turns the toggle on again, on purpose.
+Two leftover `*.bak.20261128205538` files sit in `app/Services` on the server; delete them.
+Server `.env`: texts and faxes set to send through RingCentral; no webhook secret set (the webhook then accepts anyone).
 The SSH password was changed; login details are in the local, git-ignored `secret.md` (never in this file).
 **[verified]** The repository is still public and has no GitHub Actions workflow, although the server has a deploy key
 labelled for GitHub Actions.
@@ -181,8 +193,8 @@ connection was tested by Claude; the RingCentral status below comes from the own
 | **Rippling** | Payroll | `RIPPLING_API_TOKEN`, vault `rippling` | Connection test only; **payroll batch sync is not built**. [RIPPLING_SETUP.md](RIPPLING_SETUP.md) |
 | **AccountantsWorld** | Old payroll | `ACCOUNTANTSWORLD_*` | Legacy code. Client said not to use it for Serenity. |
 | **Retell AI** | Wellness / AI secretary calls | `RETELL_*` | Code present. Need API key, agent, number, webhook secret. [RETELL_SETUP.md](RETELL_SETUP.md) |
-| **Claim.MD** | Eligibility, 837P claims, ERA | vault `claimmd` | Code present. Need approved account, real payer IDs, enrollment. [ELIGIBILITY.md](ELIGIBILITY.md) |
-| **Availity** | Claims | `AVAILITY_*`, vault `availity` | Code present; credentials/payer unconfirmed. |
+| **Claim.MD** | Eligibility, 837P claims, ERA | vault `claimmd` | Code present. Need approved account, real payer IDs, enrollment. [ELIGIBILITY.md](ELIGIBILITY.md) **This is the single billing path** (client decision above); a Claim.MD login was not in the shared list. |
+| **Availity** | Claims | `AVAILITY_*`, vault `availity` | **Not needed.** Client decision (WhatsApp, about 2026-11-30): Availity and UnitedHealthcare EDI go through the Claim.MD login, and all billing uses Claim.MD. Do not connect Availity. |
 | **ICHAT** (background checks; "I chat" in conversation) | Michigan criminal history | vault `ichat`; agent endpoint `ichat-subject` | App side present. The portal agent described in [AGENTS_STATUS.md](AGENTS_STATUS.md) is a patch for an AWS box tied to Valora. A person does checkout; **no CAPTCHA solving**. |
 | **CHAMPS / MiLogin, DAAA Compass** | State and agency portals | vault `champs`, per-caregiver logins | Same situation as ICHAT. Need Serenity access and a named reviewer. |
 | **Sigma** | DHS payment import | vault `sigma` | Report import present. |
