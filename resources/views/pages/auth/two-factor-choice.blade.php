@@ -64,13 +64,11 @@
                     <x-common.common-grid-shape />
                     <div class="flex max-w-xs flex-col items-center">
                         <div class="mb-4 block">
-                            <div class="flex items-center justify-center w-16 h-16 rounded-xl bg-white/10 text-white font-bold text-2xl shadow-lg border border-white/20 backdrop-blur-sm">
-                                B
-                            </div>
+                            <img src="{{ asset('images/serenity-cares-logo.svg') }}" alt="Serenity Cares" class="h-20 w-20 rounded-full shadow-lg bg-white">
                         </div>
                         <h2 class="text-2xl font-bold text-white mb-2 text-center">Serenity Cares</h2>
                         <p class="text-center text-gray-400">
-                            Two-factor authentication adds an extra layer of security to your account.
+                            Home Help with Heart — Michigan care administration
                         </p>
                     </div>
                 </div>

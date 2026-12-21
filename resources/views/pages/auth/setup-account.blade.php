@@ -64,11 +64,12 @@
                 <div class="z-1 flex items-center justify-center">
                     <x-common.common-grid-shape />
                     <div class="flex max-w-xs flex-col items-center">
-                        <a href="/" class="mb-4 block">
-                            <img src="./images/logo/auth-logo.svg" alt="Logo" />
-                        </a>
-                        <p class="text-center text-gray-400 dark:text-white/60">
-                            Get started with our premium EMR/CRM platform.
+                        <div class="mb-4 block">
+                            <img src="{{ asset('images/serenity-cares-logo.svg') }}" alt="Serenity Cares" class="h-20 w-20 rounded-full shadow-lg bg-white">
+                        </div>
+                        <h2 class="text-2xl font-bold text-white mb-2 text-center">Serenity Cares</h2>
+                        <p class="text-center text-gray-400">
+                            Home Help with Heart — Michigan care administration
                         </p>
                     </div>
                 </div>
