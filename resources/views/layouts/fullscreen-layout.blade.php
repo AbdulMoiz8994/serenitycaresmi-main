@@ -23,6 +23,7 @@
         }
     </style>
     @include('partials.brand-palette')
+    <link rel="stylesheet" href="/serenitycaresmi-dark.css?v={{ @filemtime(public_path('serenitycaresmi-dark.css')) }}">
     <script>
         document.addEventListener('alpine:init', () => {
             Alpine.store('sidebar', {

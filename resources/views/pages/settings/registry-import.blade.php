@@ -27,11 +27,41 @@
     <div class="rounded-2xl border-2 border-[#F5C6E4] bg-[#FDF5FA] px-5 py-4">
         <p class="text-xs font-black uppercase tracking-wide text-[#E569B6] mb-1.5">How it works</p>
         <ol class="text-sm font-semibold text-[#1e293b] leading-relaxed list-decimal list-inside space-y-1">
-            <li>Download the template for <span class="font-black">{{ $types[$type] }}</span> — it includes a guide row plus <span class="font-black">3 example rows</span> with different data.</li>
-            <li>Replace the examples with real records (keep the header names). You can delete the <span class="font-black"># GUIDE</span> row; it is skipped automatically if left in.</li>
+            <li>Download the template for <span class="font-black">{{ $types[$type] }}</span> — headers are tagged <span class="font-black">(required)</span> / <span class="font-black">(optional)</span>, plus a guide row and <span class="font-black">3 example rows</span>.</li>
+            <li>Replace the examples with real records (keep the header names, tags included). You can delete the <span class="font-black"># GUIDE</span> row; it is skipped automatically.</li>
             <li>Upload the CSV below. Import order tip: Clients → Caregivers → Assignments → Compliance → Users.</li>
         </ol>
     </div>
+
+    @if(!empty($fieldRequirements['required']) || !empty($fieldRequirements['optional']))
+        <div class="rounded-2xl border border-[#e2e8f0] bg-white shadow-sm p-5 space-y-3">
+            <div>
+                <h2 class="text-base font-black text-[#0f172a]">Required vs optional — {{ $types[$type] }}</h2>
+                <p class="text-xs text-[#94a3b8] mt-0.5 font-semibold">Same tags appear in the CSV header row so Excel makes it obvious.</p>
+            </div>
+            <div class="grid sm:grid-cols-2 gap-3">
+                <div class="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-3.5 py-3">
+                    <p class="text-[11px] font-black uppercase tracking-wide text-[#b91c1c] mb-2">Required</p>
+                    <ul class="text-sm font-semibold text-[#7f1d1d] space-y-1">
+                        @foreach($fieldRequirements['required'] as $field)
+                            <li><code class="text-[12px] font-bold">{{ $field }}</code></li>
+                        @endforeach
+                    </ul>
+                </div>
+                <div class="rounded-xl border border-[#bbf7d0] bg-[#ecfdf3] px-3.5 py-3">
+                    <p class="text-[11px] font-black uppercase tracking-wide text-[#067647] mb-2">Optional</p>
+                    <ul class="text-sm font-semibold text-[#14532d] space-y-1">
+                        @foreach($fieldRequirements['optional'] as $field)
+                            <li><code class="text-[12px] font-bold">{{ $field }}</code></li>
+                        @endforeach
+                    </ul>
+                </div>
+            </div>
+            @if(!empty($fieldRequirements['note']))
+                <p class="text-xs font-semibold text-[#64748b] leading-relaxed">{{ $fieldRequirements['note'] }}</p>
+            @endif
+        </div>
+    @endif
 
     @if(!empty($selectionFields))
         <div class="rounded-2xl border border-[#e2e8f0] bg-white shadow-sm p-5 space-y-3">

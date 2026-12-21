@@ -14,6 +14,12 @@ html.dark .vx-um a{color:#d1d5db!important}
 html.dark .vx-um a:hover{color:#fff!important;background:rgba(55,65,81,.85)!important}
 html.dark .vx-um button{color:#d1d5db!important}
 html.dark .vx-um button:hover{color:#fff!important;background:rgba(55,65,81,.85)!important}
+/* Inside the navy sidebar, "#sidebar a" would otherwise paint these links light grey on white. */
+#sidebar .vx-um a{color:#2A3632!important}
+#sidebar .vx-um a:hover{color:#C94A9A!important;background:#FCE8F5!important}
+#sidebar .vx-um a svg,#sidebar .vx-um a:hover svg{color:inherit!important}
+html.dark #sidebar .vx-um a{color:#d1d5db!important}
+html.dark #sidebar .vx-um a:hover{color:#fff!important;background:rgba(55,65,81,.85)!important}
 </style>
 <div class="relative" x-data="{ open: false }" @keydown.escape.window="open = false">
     @if($variant === 'sidebar')
@@ -38,7 +44,8 @@ html.dark .vx-um button:hover{color:#fff!important;background:rgba(55,65,81,.85)
 
         <div x-show="open" x-cloak
             x-transition:enter="transition ease-out duration-100"
-            class="absolute left-0 right-0 bottom-full mb-2 bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-[#e5e7eb] dark:border-gray-700 z-50 overflow-hidden">
+            class="bg-white dark:bg-gray-900 rounded-xl shadow-2xl border border-[#e5e7eb] dark:border-gray-700 z-50 overflow-hidden"
+            :class="$store.sidebar.expanded ? 'absolute left-0 right-0 bottom-full mb-2' : 'fixed left-[88px] bottom-6 w-52'">
             <div class="vx-um">@include('components.account.user-menu-items')</div>
         </div>
     @else

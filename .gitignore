@@ -57,3 +57,14 @@ actions-runner/
 /.viminfo
 **/__pycache__/
 .venv-img/
+
+# Local credentials - never commit (this repository is public)
+/secret.md
+secret*.md
+
+# HHAeXchange vendor documents and credentials (never commit)
+docs/*MI_API_Credentials*
+docs/EDIExport_*
+docs/Email*HHAeXchange*
+docs/HHAX EVV*
+docs/EVV*

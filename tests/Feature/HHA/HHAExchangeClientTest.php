@@ -303,3 +303,22 @@ test('hha sync service builds official caregiver payload shape', function () {
         ->and($payload['ssn'])->toBe('999999999')
         ->and($payload['hireDate'])->toBe('2020-10-01');
 });
+
+test('hha caregiver payload sends state and zip from the chart columns', function () {
+    $org = test()->createOrganization(['tax_id_ein' => '123456789']);
+    $employee = test()->createEmployee($org->id, [
+        'address' => '13615 Michigan Ave',
+        'city' => 'Dearborn',
+        'state' => 'mi',
+        'zip_code' => '48126',
+    ]);
+
+    $address = app(HHASyncService::class)->buildCaregiverPayload($employee)['address'];
+
+    expect($address)->toBe([
+        'city' => 'Dearborn',
+        'state' => 'MI',
+        'zipcode' => '48126',
+        'addressLine1' => '13615 Michigan Ave',
+    ]);
+});

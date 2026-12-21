@@ -1,0 +1,17 @@
+/* Hand-written dark fixes. Appended to the generated dark stylesheet. */
+html.dark body[class],
+html.dark body > div.min-h-screen[class],
+html.dark #main-content-wrap > main[class]{background:#0b1120!important}
+html.dark body{color:#e8ecf5}
+html.dark header.sticky.top-0{background:#121a2b!important;border-color:#28344d!important}
+html.dark #sidebar{background:#0F172A!important}
+html.dark ::placeholder{color:#6f7b94!important}
+/* Calendar events get their pale fill from JavaScript; tint from the layer colour instead. */
+html.dark .oc-ev[style*="background"], html.dark .oc-blk{background:color-mix(in srgb, var(--c) 22%, #121a2b)!important}
+/* Intake group labels get their colour from JavaScript. */
+html.dark .ib-lbl{color:#cbd3e3!important}
+/* Settings forms set their own dark text colour; inbox stars are drawn in the divider colour. */
+html.dark .st-body input, html.dark .st-body select, html.dark .st-body textarea{color:#e8ecf5!important}
+html.dark .vx .star:not(.on), html.dark .vm .star:not(.on){color:#6f7b94}
+/* The amber "To do today" intake tab keeps its dark text. */
+html.dark .ib-tab[style*="#F2B33D" i]{color:#3A2800!important}

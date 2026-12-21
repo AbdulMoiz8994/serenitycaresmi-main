@@ -40,6 +40,17 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        // A sign-in tab left open past the session timeout: show the form again, not "419 Page Expired".
+        $exceptions->respond(function (\Symfony\Component\HttpFoundation\Response $response, \Throwable $e, \Illuminate\Http\Request $request) {
+            if ($response->getStatusCode() !== 419 || ! $request->is('signin')) {
+                return $response;
+            }
+
+            return redirect()->route('signin')
+                ->withInput($request->only('email', 'remember'))
+                ->with('error', 'That page had expired. Please sign in again.');
+        });
+
         // Agent API + Slack callbacks: short JSON errors, never stack traces.
         $exceptions->render(function (\Throwable $e, \Illuminate\Http\Request $request) {
             if (! $request->is('api/agent/*') && ! $request->is('api/slack/*') && ! $request->is('api/esign/*')) {

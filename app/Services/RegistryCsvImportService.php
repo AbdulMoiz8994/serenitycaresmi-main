@@ -92,9 +92,46 @@ class RegistryCsvImportService
         };
     }
 
+    /**
+     * Required vs optional columns for the UI (matches template header tags).
+     *
+     * @return array{required: list<string>, optional: list<string>, note:?string}
+     */
+    public function fieldRequirements(string $type): array
+    {
+        return match ($type) {
+            'clients' => [
+                'required' => ['first_name', 'last_name', 'member_id'],
+                'optional' => ['dob', 'email', 'phone', 'address', 'city', 'state', 'zip', 'county', 'status', 'mco_name', 'gender', 'medicare_id'],
+                'note' => 'member_id (Medicaid) is the upsert key. If blank, email is used to match an existing client.',
+            ],
+            'caregivers' => [
+                'required' => ['first_name', 'last_name', 'email'],
+                'optional' => ['phone', 'champs_provider_id', 'date_of_birth', 'address', 'city', 'state', 'zip_code', 'county', 'status', 'caregiver_type', 'hire_date', 'hourly_wage', 'gender'],
+                'note' => 'email is the upsert key. champs_provider_id is also matched when present.',
+            ],
+            'users' => [
+                'required' => ['name', 'email'],
+                'optional' => ['phone', 'role', 'is_active', 'password'],
+                'note' => 'email is unique. Leave password blank to auto-generate on create.',
+            ],
+            'assignments' => [
+                'required' => ['client_member_id', 'caregiver_email'],
+                'optional' => ['relationship', 'live_in', 'assigned_since', 'program', 'authorized_hours', 'status'],
+                'note' => 'Client and caregiver must already exist (import them first).',
+            ],
+            'compliances' => [
+                'required' => ['client_member_id', 'period'],
+                'optional' => ['caregiver_email', 'status', 'authorized_hours', 'delivered_hours', 'service_start', 'service_end'],
+                'note' => 'period is YYYY-MM. If caregiver_email is blank, the client’s active caregiver is used.',
+            ],
+            default => ['required' => [], 'optional' => [], 'note' => null],
+        };
+    }
+
     public function template(string $type): StreamedResponse
     {
-        [$headers, $rows] = match ($type) {
+        [$baseHeaders, $rows] = match ($type) {
             'clients' => [
                 ['first_name', 'last_name', 'member_id', 'dob', 'email', 'phone', 'address', 'city', 'state', 'zip', 'county', 'status', 'mco_name', 'gender', 'medicare_id'],
                 [
@@ -144,7 +181,26 @@ class RegistryCsvImportService
             default => throw new \InvalidArgumentException('Unknown import type.'),
         };
 
+        $headers = $this->taggedHeaders($type, $baseHeaders);
+
         return CsvStream::download("{$type}-import-template.csv", $headers, $rows);
+    }
+
+    /**
+     * Append (required) / (optional) to template header names (Option A).
+     *
+     * @param  list<string>  $headers
+     * @return list<string>
+     */
+    protected function taggedHeaders(string $type, array $headers): array
+    {
+        $req = $this->fieldRequirements($type);
+        $required = array_fill_keys($req['required'], true);
+
+        return array_map(
+            fn (string $h) => $h.(isset($required[$h]) ? ' (required)' : ' (optional)'),
+            $headers
+        );
     }
 
     /**
@@ -198,6 +254,9 @@ class RegistryCsvImportService
 
     protected function norm(string $value): string
     {
+        // Option A templates tag headers as "field (required)" / "field (optional)".
+        $value = preg_replace('/\((required|optional|req|opt)\)/i', '', $value) ?? $value;
+
         return preg_replace('/[^a-z0-9]/', '', strtolower(trim($value))) ?? '';
     }
 

@@ -55,6 +55,11 @@ class AuthController extends Controller
      */
     public function showLoginForm()
     {
+        // Already signed in (session, or "Keep me signed in"): don't ask again. 2FA still applies.
+        if (Auth::check()) {
+            return redirect()->to(\App\Helpers\MenuHelper::getLandingRoute());
+        }
+
         return view('pages.auth.signin', ['title' => 'Sign In']);
     }
 
@@ -96,7 +101,7 @@ class AuthController extends Controller
 
         return back()->withErrors([
             'email' => 'The provided credentials do not match our records.',
-        ])->onlyInput('email');
+        ])->onlyInput('email', 'remember');
     }
 
     /**
