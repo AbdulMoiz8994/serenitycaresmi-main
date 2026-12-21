@@ -41,6 +41,7 @@ It had changes not on GitHub, now copied into the branch: required/optional tags
 Serenity-branded password/setup/two-step pages (6 files; `master` still had the generic template text there).
 The server also hides every dark/light toggle ("light only"); the branch turns the toggle on again, on purpose.
 Two leftover `*.bak.20261128205538` files in `app/Services` on the server were deleted by the owner on 2026-12-22.
+**[verified 2026-12-22] Branch released to the live app** (`app.serenitycaresmi.com`; the bare domain is the WordPress site) by file copy, not git: the owner uploaded `serenity-release.tar.gz` and extracted it in the app folder; backup of the old files is `~/backup-before-release-2026-12-22.tar.gz` on the server (undo = extract it, then `php artisan view:clear config:clear route:clear`). No migrations, no `.env` change. Live check afterwards: sign-in page 200, one CSRF field, old template text gone, and a POST with a stale token now redirects to `/signin` (no 419 page). PR #1 is merged by the owner, not by Claude.
 Server `.env`: texts and faxes set to send through RingCentral; no webhook secret set (the webhook then accepts anyone).
 The SSH password was changed; login details are in the local, git-ignored `secret.md` (never in this file).
 **[verified]** The repository is still public and has no GitHub Actions workflow, although the server has a deploy key
