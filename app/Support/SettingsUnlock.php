@@ -13,6 +13,12 @@ class SettingsUnlock
 {
     public const KEY = 'vx_settings_unlock';
 
+    /** False when SETTINGS_REQUIRE_UNLOCK=false: locked sections then save without a code. */
+    public static function required(): bool
+    {
+        return (bool) config('settings_unlock.required', true);
+    }
+
     /** Minutes one code covers. 0 = ask for a code on every save. */
     public static function minutes(): int
     {
@@ -37,6 +43,10 @@ class SettingsUnlock
 
     public static function isUnlocked(Request $request): bool
     {
+        if (! self::required()) {
+            return true;
+        }
+
         return self::until($request) > time();
     }
 
