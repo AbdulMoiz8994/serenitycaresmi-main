@@ -3,7 +3,9 @@
 @php
     $vxUser = auth()->user();
     $vxEnrolled = $vxUser ? app(\App\Services\TotpAuthService::class)->isEnrolled($vxUser) : false;
-    $vxLeft = max(0, \App\Support\SettingsUnlock::until(request()) - time());
+    $vxLeft = \App\Support\SettingsUnlock::required()
+        ? max(0, \App\Support\SettingsUnlock::until(request()) - time())
+        : 86400;
 @endphp
 <style>
 .vxs-ov{position:fixed;inset:0;background:rgba(10,30,27,.45);display:flex;align-items:flex-start;justify-content:center;padding:9vh 16px;z-index:9999;font-family:'Instrument Sans',ui-sans-serif,system-ui,sans-serif}
