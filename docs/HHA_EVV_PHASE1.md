@@ -44,7 +44,7 @@ HHA_PAYER_ID=MI73
 HHA_OFFICE_NPI=1679459770
 ```
 
-2. Push env into the credential vault and seed dummy patients:
+2. Push env into the credential vault. `--seed-patients` runs `db:seed` and is for **local/test databases only**; on a live server use `hha:phase1-prepare` (below) instead:
 
 ```bash
 php artisan hha:configure-mi-qa --force --seed-patients
@@ -62,9 +62,43 @@ If you get **HTTP 403** HTML from the token URL (AWS ELB), HHAX has not allowlis
 2. **VPN:** connect to a network whose egress IP HHAX already allowlists (e.g. client office), then re-run `hha:phase1-test 1-001`.
 3. **Proxy:** if you have an HTTP/SOCKS proxy on an allowlisted egress, set `HHA_HTTP_PROXY` in `.env` (e.g. `http://127.0.0.1:8888` or `socks5://127.0.0.1:1080`) and re-run. A random commercial VPN usually will **not** work unless that VPN’s IP is allowlisted.
 
-4. Continue scenarios `2-001` … `10-001` (caregiver → visits → transaction status → edit/delete). Use `--employee-id=` / `--schedule-id=` when not using the default resolved records.
+4. Continue scenarios `2-001` … `10-001` (caregiver → visits → transaction status → edit/delete) with the dummy data from `hha:phase1-prepare` — see **Safe Phase 1 testing** below. Scenarios 2-001 … 10-001 no longer fall back to real caregivers or visits.
 
 5. After HHAX sign-off: set attestation to `approved`, request production credentials, switch vault environment to `production`, set go-live date.
+
+## Safe Phase 1 testing (dummy data only)
+
+HHAX's test system must never receive real caregiver or client data. Scenarios 2-001 … 10-001 therefore **refuse** to run unless
+you give them an id of a dummy row (or pass `--allow-real-data`, which needs the owner's approval). 1-001 (authenticate) and the
+id-only scenarios 4-002, 5-002 and 8-001 need no data. The tool also refuses to run when HHAX is set to production.
+
+**Order (one command at a time):**
+
+1. `php artisan hha:phase1-prepare --dry-run` — shows what would be created, writes nothing.
+2. `php artisan hha:phase1-prepare` — creates (or refreshes) the 5 HHAX QA clients (member ids `911111111` … `955555555`, payer MI73),
+   1 dummy caregiver (`HHAX QA Caregiver`, `hhax.qa.caregiver@example.invalid`) and 2 completed 4-hour visits (for Elton John and Alicia Keys).
+   It prints the ids and the exact next commands. Safe to re-run.
+3. Run, using the ids printed in step 2:
+   `hha:phase1-test 2-001 --employee-id=E`, `3-001 --employee-id=E`, `4-001 --schedule-id=V1`,
+   `4-002 --transaction-id=<from 4-001>`, `5-001 --schedule-id=V2`, `5-002 --transaction-id=<from 5-001>`,
+   `6-001 --schedule-id=V1`, `7-001 --schedule-id=V2 --evvmsid=<from 5-002>`, `8-001 --evvmsid=<from 5-002>`,
+   `9-001 --employee-id=E`, `10-001 --employee-id=E`.
+4. After HHAX signs off: `php artisan hha:phase1-cleanup --dry-run`, then `php artisan hha:phase1-cleanup` (asks to confirm; `--force` skips).
+
+**What prepare does and does not do**
+- Uses the **existing** first organization (fails if there is none) and an existing active location. It never creates an organization
+  or a location, and never uses the seeder (which can create another agency's organization).
+- The HHAX data is kept exactly as supplied, including state `MI` on Mississippi towns.
+- Writes with model events off, so no activity log, notification, email, text, claim or HHA sync fires on create. It sends nothing over HTTP.
+- Dummy rows are marked: caregiver and visits carry `metadata.hhax_phase1_dummy`; clients carry `mco_name = HHAX MI QA (MI73)` plus the fixed member ids.
+  Prepare refuses to touch a row that has a dummy member id or the dummy email but no marker.
+- Kept away from the scheduled jobs: clients are status `Discharged` (not in the monthly eligibility re-check), the caregiver is `Inactive`
+  and `evv_exempt` (not in the monthly background-check batch, nor the hourly caregiver sync), visits keep `evv_status = false`
+  (not picked by `hha:sync-evv`). Billing needs a verified check-in and an authorization, payroll a verified check-in; the dummy rows have neither.
+- Dummy visits still show in reports and visit lists until cleaned up.
+
+**Cleanup** deletes only rows that carry the marker **and** match the fixed fake identity. A dummy client or caregiver that has anything
+else attached (a real visit, an authorization, ...) is kept and reported instead of deleted.
 
 ## Phase 1 status (Serenity QA, VPN)
 

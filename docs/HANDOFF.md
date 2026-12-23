@@ -19,6 +19,10 @@ documents and e-signature, staff and AI agents. A mobile API (Sanctum + Reverb) 
 
 ## 2. Current state
 
+**2026-12-23:** HHAeXchange test 1-001 **passed on the live server** with the QA credentials (the sign-in code step in Settings was switched off first,
+branch `codex/settings-unlock-switch`). Next: scenarios 2-001 … 10-001, but only with dummy data. Branch `codex/hha-phase1-dummy-data` adds
+`hha:phase1-prepare` / `hha:phase1-cleanup` and makes `hha:phase1-test` refuse real caregivers and visits. **Not merged, nothing deployed.**
+Details: [sessions/2026-12-23-hhax-dummy-data.md](sessions/2026-12-23-hhax-dummy-data.md).
 **2026-12-15:** HHAeXchange reports the IPs are whitelisted. Local app runs again (folder moved; `.env` path fixed).
 Fixed "Keep me signed in", the 419 page on a stale sign-in tab, and the duplicate menu button.
 `codex/serenity-handoff` is pushed with a pull request to `master`; **not merged, nothing deployed**.
@@ -153,18 +157,19 @@ Detail: [HHA_EVV_PHASE1.md](HHA_EVV_PHASE1.md), [HHA_EVV_RECONCILIATION.md](HHA_
 [CLIENT_DEPENDENCY_WHATSAPP_DRAFT.md](CLIENT_DEPENDENCY_WHATSAPP_DRAFT.md).
 
 **Code:** `config/hha.php`, `app/Services/HHA/` (client, sync, Phase 1 tests), commands
-`hha:configure-mi-qa`, `hha:phase1-test <scenario>`, `hha:sync-evv`.
+`hha:configure-mi-qa`, `hha:phase1-prepare`, `hha:phase1-test <scenario>`, `hha:phase1-cleanup`, `hha:sync-evv`.
 
 **Settings:** vault entry `hha`, or `HHA_*` in `.env` (names in `.env.example`). Serenity's tax ID,
 office NPI and payer are recorded in `HHA_EVV_PHASE1.md`; confirm the vault matches.
 
 | Phase 1 scenario | Status **[docs]** |
 |---|---|
-| 1-001 authenticate, 2-001 / 3-001 caregiver create/update | Passed |
-| 4-001 / 5-001 / 6-001 visit submissions accepted | Passed |
+| 1-001 authenticate | **Passed on the live server 2026-12-23** with the QA credentials **[verified by owner]** |
+| 2-001 / 3-001 caregiver create/update | Passed earlier (Valora history); **rerun on Serenity with dummy data** |
+| 4-001 / 5-001 / 6-001 visit submissions accepted | Passed earlier (Valora history); **rerun with dummy data** |
 | 4-002 / 5-002 confirmation (EVVMSID) | Was blocked by missing office NPI; NPI since confirmed; **rerun needed** |
 | 7-001 / 8-001 edit and delete | Need an EVVMSID first |
-| 9-001 / 10-001 negative tests | Passed |
+| 9-001 / 10-001 negative tests | Passed earlier; **rerun with dummy data** |
 | Michigan attestation | Approved (received 2026-07-16) |
 | IP allowlisting (Implementation) | Done, client side (Nov 28) |
 
@@ -174,9 +179,11 @@ They are Serenity's own test credentials (the code refers to a `MI_API_Credentia
 agency's. Do not screenshot the page once they are saved.
 
 **Next steps**
-1. Enter the credentials, press **Test connection** (same as scenario 1-001).
-2. Deploy the state/ZIP fix.
-3. On the server: `php artisan hha:phase1-test 1-001`, then caregiver, visit and confirmation scenarios.
+1. ~~Enter the credentials, press **Test connection**~~ — done; 1-001 passed on the live server 2026-12-23.
+2. Deploy the state/ZIP fix and the dummy-data tools (branch `codex/hha-phase1-dummy-data`, owner merges).
+3. The live server holds real data, so scenarios 2-001 … 10-001 now **refuse** real caregivers/visits. On the server run
+   `php artisan hha:phase1-prepare --dry-run`, then `hha:phase1-prepare`, then the scenarios in the order it prints
+   (see [HHA_EVV_PHASE1.md](HHA_EVV_PHASE1.md) "Safe Phase 1 testing"), then `hha:phase1-cleanup` after sign-off.
 4. Send HHAeXchange sign-off results; request **production** credentials and a go-live date.
 5. Confirm the production payer: MI73 (Home Health, `G0151:TS:0420`) or MI74 (Home Help, `T1019:CG`).
 
