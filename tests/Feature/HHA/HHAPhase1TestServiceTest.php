@@ -5,6 +5,9 @@ use Illuminate\Support\Facades\Http;
 
 beforeEach(fn () => seedModuleBasics());
 
+// Scenarios 2-001..10-001 now refuse real data unless allow_real_data is passed (the tests below pass it
+// because they build ordinary non-dummy rows). Dummy-data behaviour is in HHAPhase1DummyDataTest.php.
+
 test('hha phase1 test 1-001 authenticates via identity connect token', function () {
     config([
         'hha.api_url' => 'https://implementation.hhaexchange.com',
@@ -55,7 +58,7 @@ test('hha phase1 test 9-001 expects http 400 when provider tax id missing', func
         'hire_date' => '2020-10-01',
     ]);
 
-    $result = app(HHAPhase1TestService::class)->run('9-001', ['employee_id' => $employee->id]);
+    $result = app(HHAPhase1TestService::class)->run('9-001', ['employee_id' => $employee->id, 'allow_real_data' => true]);
 
     expect($result['success'])->toBeTrue()
         ->and($result['scenario'])->toBe('9-001');
@@ -108,7 +111,7 @@ test('hha phase1 test 4-001 and 4-002 export batch visits with verified office N
     $service = app(HHAPhase1TestService::class);
 
     // 4-001: Batch visit export
-    $result4001 = $service->run('4-001', ['schedule_id' => $schedule->id]);
+    $result4001 = $service->run('4-001', ['schedule_id' => $schedule->id, 'allow_real_data' => true]);
     expect($result4001['success'])->toBeTrue()
         ->and($result4001['scenario'])->toBe('4-001')
         ->and($result4001['details']['transaction_id'])->toBe('tx-batch-test-4001');
@@ -170,6 +173,7 @@ test('hha phase1 test 7-001 and 8-001 edit and delete visit using confirmed EVVM
     $result7001 = $service->run('7-001', [
         'schedule_id' => $schedule->id,
         'evvmsid' => 'EVVMSID-MI-TEST-001',
+        'allow_real_data' => true,
     ]);
     expect($result7001['success'])->toBeTrue()
         ->and($result7001['scenario'])->toBe('7-001');
@@ -231,17 +235,17 @@ test('hha phase1 test 2-001, 3-001, 5-001, 6-001 and 10-001 complete all Phase 1
     $service = app(HHAPhase1TestService::class);
 
     // 2-001: Create Caregiver
-    $res2001 = $service->run('2-001', ['employee_id' => $employee->id]);
+    $res2001 = $service->run('2-001', ['employee_id' => $employee->id, 'allow_real_data' => true]);
     expect($res2001['success'])->toBeTrue()
         ->and($res2001['scenario'])->toBe('2-001');
 
     // 3-001: Update Caregiver
-    $res3001 = $service->run('3-001', ['employee_id' => $employee->id]);
+    $res3001 = $service->run('3-001', ['employee_id' => $employee->id, 'allow_real_data' => true]);
     expect($res3001['success'])->toBeTrue()
         ->and($res3001['scenario'])->toBe('3-001');
 
     // 5-001: Single visit
-    $res5001 = $service->run('5-001', ['schedule_id' => $schedule->id]);
+    $res5001 = $service->run('5-001', ['schedule_id' => $schedule->id, 'allow_real_data' => true]);
     expect($res5001['success'])->toBeTrue()
         ->and($res5001['scenario'])->toBe('5-001');
 
@@ -252,7 +256,7 @@ test('hha phase1 test 2-001, 3-001, 5-001, 6-001 and 10-001 complete all Phase 1
         ->and($res5002['details']['evvmsid'])->toBe('EVVMSID-SINGLE-001');
 
     // 6-001: Missed visit
-    $res6001 = $service->run('6-001', ['schedule_id' => $schedule->id]);
+    $res6001 = $service->run('6-001', ['schedule_id' => $schedule->id, 'allow_real_data' => true]);
     expect($res6001['success'])->toBeTrue()
         ->and($res6001['scenario'])->toBe('6-001');
 });
@@ -289,7 +293,7 @@ test('hha phase1 test 10-001 expects http 400 when invalid hire date format is s
     ]);
 
     $service = app(HHAPhase1TestService::class);
-    $res10001 = $service->run('10-001', ['employee_id' => $employee->id]);
+    $res10001 = $service->run('10-001', ['employee_id' => $employee->id, 'allow_real_data' => true]);
 
     expect($res10001['success'])->toBeTrue()
         ->and($res10001['scenario'])->toBe('10-001');

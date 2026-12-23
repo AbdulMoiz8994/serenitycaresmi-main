@@ -33,6 +33,7 @@ new developer) can pick up without re-deriving anything.
 
 | Date | Session | File |
 |---|---|---|
+| 2026-12-23 | **Serenity:** HHAX Phase 1 safe testing: dummy caregiver/clients/visits, prepare + cleanup commands, real-data guard | [2026-12-23-hhax-dummy-data.md](2026-12-23-hhax-dummy-data.md) |
 | 2026-12-15 | **Serenity:** HHAeXchange IPs whitelisted, local server restored after folder move | [2026-12-15-hha-whitelist-and-local-server.md](2026-12-15-hha-whitelist-and-local-server.md) |
 | 2026-12-09 | **Serenity:** SSH access, HHAeXchange server check, sidebar/hover/account-menu fixes, native local setup | [2026-12-09-server-access-and-ui-fixes.md](2026-12-09-server-access-and-ui-fixes.md) |
 | 2026-12-08 | **Serenity:** account logins received (kept local), HHAeXchange IPs whitelisted, live site not reachable | [2026-12-08-accounts-and-next-steps.md](2026-12-08-accounts-and-next-steps.md) |

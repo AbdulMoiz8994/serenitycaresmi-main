@@ -3,10 +3,8 @@
 namespace App\Services\HHA;
 
 use App\Models\Employee;
-use App\Models\Organization;
 use App\Models\Schedule;
 use Carbon\Carbon;
-use RuntimeException;
 
 /**
  * Runs HHAeXchange Third-Party EVV API Interface Phase 1 test scenarios.
@@ -29,27 +27,62 @@ class HHAPhase1TestService
         // never touches other integrations, and restores attestation afterward so
         // hourly hha:sync-evv stays gated while vault attestation is pending.
         return $this->withPhase1Runtime(function () use ($scenario, $options) {
-            return match ($scenario) {
-                '1-001' => $this->testAuthenticate(),
-                '2-001' => $this->testCreateCaregiver($options),
-                '3-001' => $this->testUpdateCaregiver($options),
-                '4-001' => $this->testBatchVisits($options),
-                '4-002' => $this->testTransactionStatus($options, '4-001'),
-                '5-001' => $this->testSingleVisit($options),
-                '5-002' => $this->testTransactionStatus($options, '5-001'),
-                '6-001' => $this->testMissedVisit($options),
-                '7-001' => $this->testEditVisit($options),
-                '8-001' => $this->testDeleteVisit($options),
-                '9-001' => $this->testMissingRequiredField($options),
-                '10-001' => $this->testInvalidHireDate($options),
-                default => [
+            try {
+                $this->assertNotProduction();
+
+                return $this->dispatchScenario($scenario, $options);
+            } catch (HHAPhase1RefusedException $e) {
+                // Refused before any HHAX call: nothing was sent.
+                return [
                     'success' => false,
                     'scenario' => $scenario,
-                    'message' => 'Unknown scenario. Use 1-001 through 10-001.',
-                    'details' => [],
-                ],
-            };
+                    'message' => 'Refused, nothing was sent to HHAeXchange: '.$e->getMessage(),
+                    'details' => ['refused' => true],
+                ];
+            }
         });
+    }
+
+    /**
+     * Phase 1 is a sandbox exercise. Never run it against the live HHAeXchange cloud.
+     */
+    protected function assertNotProduction(): void
+    {
+        $host = strtolower((string) parse_url((string) config('hha.api_url'), PHP_URL_HOST));
+
+        if ($host === 'cloud.hhaexchange.com' || config('hha.environment') === 'production') {
+            throw new HHAPhase1RefusedException(
+                'HHAeXchange is configured for production ('.($host ?: 'production').'). Phase 1 tests only run against the implementation (sandbox) environment.'
+            );
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @return array{success: bool, scenario: string, message: string, details: array<string, mixed>}
+     */
+    protected function dispatchScenario(string $scenario, array $options): array
+    {
+        return match ($scenario) {
+            '1-001' => $this->testAuthenticate(),
+            '2-001' => $this->testCreateCaregiver($options),
+            '3-001' => $this->testUpdateCaregiver($options),
+            '4-001' => $this->testBatchVisits($options),
+            '4-002' => $this->testTransactionStatus($options, '4-001'),
+            '5-001' => $this->testSingleVisit($options),
+            '5-002' => $this->testTransactionStatus($options, '5-001'),
+            '6-001' => $this->testMissedVisit($options),
+            '7-001' => $this->testEditVisit($options),
+            '8-001' => $this->testDeleteVisit($options),
+            '9-001' => $this->testMissingRequiredField($options),
+            '10-001' => $this->testInvalidHireDate($options),
+            default => [
+                'success' => false,
+                'scenario' => $scenario,
+                'message' => 'Unknown scenario. Use 1-001 through 10-001.',
+                'details' => [],
+            ],
+        };
     }
 
     /**
@@ -124,9 +157,8 @@ class HHAPhase1TestService
         $payload = $this->sync->buildCaregiverPayload($employee, [
             'type' => 'Both',
             'hireDate' => '2020-10-01',
-            // Payload-only completeness for HHAX validation — does not update employee rows.
-            'address' => $this->phase1CaregiverAddress($employee),
         ]);
+        $this->assertCaregiverAddressComplete($payload, $employee);
 
         $result = $this->client->syncCaregiver($payload);
 
@@ -155,8 +187,8 @@ class HHAPhase1TestService
         $payload = $this->sync->buildCaregiverPayload($employee, [
             'type' => 'Both',
             'hireDate' => '2020-10-07',
-            'address' => $this->phase1CaregiverAddress($employee),
         ]);
+        $this->assertCaregiverAddressComplete($payload, $employee);
 
         $result = $this->client->syncCaregiver($payload);
 
@@ -295,7 +327,7 @@ class HHAPhase1TestService
      */
     protected function testMissedVisit(array $options): array
     {
-        $schedule = $this->resolveSchedule($options);
+        $schedule = $this->resolveSchedule($options, requireClockTimes: false);
         $reason = (string) ($options['reason_code'] ?? '1');
         $action = (string) ($options['action_code'] ?? '1');
         $visit = $this->sync->buildMissedVisitPayload($schedule, $reason, $action, [
@@ -451,91 +483,100 @@ class HHAPhase1TestService
     }
 
     /**
-     * Complete address for Phase 1 caregiver payloads only (HHAX requires state + zip).
-     * Payload override only — never writes employee / org / other integration rows.
+     * HHAX requires a full address on caregiver create/update. The payload takes it from the
+     * employee's own columns / address line; this refuses instead of inventing one.
      *
-     * @return array{addressLine1: string, city: string, state: string, zipcode: string}
+     * @param  array<string, mixed>  $payload
      */
-    protected function phase1CaregiverAddress(Employee $employee): array
+    protected function assertCaregiverAddressComplete(array $payload, Employee $employee): void
     {
-        $parsed = $this->sync->parseAddress($employee->address);
+        $address = (array) ($payload['address'] ?? []);
+        $missing = array_values(array_filter(
+            ['addressLine1', 'city', 'state', 'zipcode'],
+            fn (string $key) => ! filled($address[$key] ?? null),
+        ));
 
-        return [
-            'addressLine1' => (string) ($parsed['addressLine1'] ?? '111 Park St'),
-            'city' => (string) ($parsed['city'] ?? 'Detroit'),
-            'state' => (string) ($parsed['state'] ?? 'MI'),
-            'zipcode' => (string) ($parsed['zipcode'] ?? '48201'),
-        ];
+        if ($missing !== []) {
+            throw new HHAPhase1RefusedException(
+                'Caregiver #'.$employee->id.' has no '.implode(', ', $missing).' (HHAX requires a full address and this tool never makes one up). Run php artisan hha:phase1-prepare and use the dummy caregiver.'
+            );
+        }
     }
 
     /**
+     * The caregiver for a scenario. Never guesses: the id must be given, must exist, and must be the
+     * HHAX QA dummy unless --allow-real-data was passed.
+     *
      * @param  array<string, mixed>  $options
      */
     protected function resolveEmployee(array $options): Employee
     {
-        if (! empty($options['employee_id'])) {
-            $employee = Employee::withoutGlobalScopes()->with('organization')->find($options['employee_id']);
-            if ($employee) {
-                return $employee;
+        if (empty($options['employee_id'])) {
+            throw new HHAPhase1RefusedException(
+                'No --employee-id given. Phase 1 will not pick a real caregiver for you. Run php artisan hha:phase1-prepare, then pass the dummy caregiver id it prints.'
+            );
+        }
+
+        $employee = Employee::withoutGlobalScopes()->with('organization')->find($options['employee_id']);
+        if (! $employee) {
+            throw new HHAPhase1RefusedException('Employee #'.$options['employee_id'].' was not found.');
+        }
+
+        if (! HHAPhase1DummyData::isDummyEmployee($employee)) {
+            if (empty($options['allow_real_data'])) {
+                throw new HHAPhase1RefusedException(
+                    'Employee #'.$employee->id.' is not an HHAX QA dummy caregiver. Real caregiver data must not go to the HHAX test system. Use the id printed by php artisan hha:phase1-prepare, or pass --allow-real-data if the owner approved sending this person.'
+                );
             }
         }
 
-        $employee = Employee::withoutGlobalScopes()
-            ->with('organization')
-            ->where('position', 'Caregiver')
-            ->orderBy('id')
-            ->first();
-
-        if ($employee) {
-            return $employee;
+        if (! $employee->date_of_birth) {
+            throw new HHAPhase1RefusedException('Employee #'.$employee->id.' has no date of birth; this tool will not send a made-up one.');
         }
 
-        $org = Organization::query()->first();
-        if (! $org) {
-            throw new RuntimeException('No organization found. Seed an org or pass --employee-id=.');
-        }
-
-        return Employee::withoutGlobalScopes()->create([
-            'organization_id' => $org->id,
-            'first_name' => 'Phase1',
-            'last_name' => 'Caregiver',
-            'position' => 'Caregiver',
-            'email' => 'phase1.caregiver@example.com',
-            'phone' => '3135550100',
-            'date_of_birth' => '1985-09-19',
-            'hire_date' => '2020-10-01',
-            'gender' => 'Other',
-            'status' => 'Active',
-        ]);
+        return $employee;
     }
 
     /**
+     * The visit for a scenario. Never guesses: the id must be given, must exist, and the visit, its
+     * caregiver and its client must all be HHAX QA dummies unless --allow-real-data was passed.
+     *
      * @param  array<string, mixed>  $options
      */
-    protected function resolveSchedule(array $options): Schedule
+    protected function resolveSchedule(array $options, bool $requireClockTimes = true): Schedule
     {
-        if (! empty($options['schedule_id'])) {
-            $schedule = Schedule::withoutGlobalScopes()
-                ->with(['client', 'employee', 'organization'])
-                ->find($options['schedule_id']);
-            if ($schedule) {
-                return $schedule;
-            }
+        if (empty($options['schedule_id'])) {
+            throw new HHAPhase1RefusedException(
+                'No --schedule-id given. Phase 1 will not pick a real visit for you. Run php artisan hha:phase1-prepare, then pass a dummy visit id it prints.'
+            );
         }
 
         $schedule = Schedule::withoutGlobalScopes()
             ->with(['client', 'employee', 'organization'])
-            ->whereNotNull('actual_clock_in')
-            ->whereNotNull('actual_clock_out')
-            ->latest('id')
-            ->first();
+            ->find($options['schedule_id']);
 
-        if ($schedule) {
-            return $schedule;
+        if (! $schedule) {
+            throw new HHAPhase1RefusedException('Visit #'.$options['schedule_id'].' was not found.');
         }
 
-        throw new RuntimeException(
-            'No completed schedule found. Pass --schedule-id= or create a clocked-in/out visit first. HHAX test member/payer data must be in the vault.'
-        );
+        if (! HHAPhase1DummyData::isDummySchedule($schedule) && empty($options['allow_real_data'])) {
+            throw new HHAPhase1RefusedException(
+                'Visit #'.$schedule->id.' is not an HHAX QA dummy visit. Real caregiver/client data must not go to the HHAX test system. Use an id printed by php artisan hha:phase1-prepare, or pass --allow-real-data if the owner approved sending it.'
+            );
+        }
+
+        if (! filled($schedule->client?->member_id)) {
+            throw new HHAPhase1RefusedException('Visit #'.$schedule->id.' has a client with no member id; this tool will not send a substitute.');
+        }
+
+        if (! $schedule->employee) {
+            throw new HHAPhase1RefusedException('Visit #'.$schedule->id.' has no caregiver.');
+        }
+
+        if ($requireClockTimes && ($schedule->actual_clock_in === null || $schedule->actual_clock_out === null)) {
+            throw new HHAPhase1RefusedException('Visit #'.$schedule->id.' has no clock-in/clock-out times.');
+        }
+
+        return $schedule;
     }
 }

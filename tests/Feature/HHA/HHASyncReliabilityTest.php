@@ -229,9 +229,11 @@ test('oauth cache is isolated when the API credentials or environment change', f
 test('caregiver create and update phase one scenarios do not require a visit confirmation id', function () {
     Http::fake(['*/api/v2/caregivers' => Http::response(['transactionId' => 'tx-caregiver'], 200)]);
     $visit = hhaReliabilityVisit();
+    // Phase 1 caregiver scenarios refuse to invent a birth date or address.
+    $visit->employee->update(['date_of_birth' => '1985-09-19', 'address' => '111 Park St, Detroit, MI 48201']);
     $service = app(HHAPhase1TestService::class);
-    expect($service->run('2-001', ['employee_id' => $visit->employee_id])['success'])->toBeTrue()
-        ->and($service->run('3-001', ['employee_id' => $visit->employee_id])['success'])->toBeTrue();
+    expect($service->run('2-001', ['employee_id' => $visit->employee_id, 'allow_real_data' => true])['success'])->toBeTrue()
+        ->and($service->run('3-001', ['employee_id' => $visit->employee_id, 'allow_real_data' => true])['success'])->toBeTrue();
 });
 
 test('scheduler still reconciles an accepted visit after local cancellation', function () {
